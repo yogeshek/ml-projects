@@ -1,0 +1,33 @@
+,0
+Base: cleaned original features,0.6853
+Base + Q2 combination features,0.6858
+Q3 LogReg: raw (linear),0.4081
+Q3 LogReg: polynomial degree 2,0.4267
+Q3 LogReg: binning (10 quantile bins),0.4219
+Q3 LogReg: splines (6 knots),0.4266
+Q3 HGB on the same 8 raw columns,0.4561
+Base + Q4 interaction features,0.687
+Q4 LogReg without interactions,0.5373
+Q4 LogReg with interactions,0.5754
+Base + Q5 dates,0.6904
+Base + Q5 facilities list,0.6953
+Base + Q5 geography,0.6885
+Base + Q5 space_class text,0.6843
+Base + Q5 all extracted features,0.7079
+Base + Q6 group features,0.6858
+"All features (base + Q2 + Q4 + Q5 + Q6, no multi-hot)",0.6976
+All features after removing redundant ones,0.6946
+Q8 Mutual information top 10,0.6026
+Q8 Permutation importance top 10,0.6576
+Q8 Mutual information top 20,0.6263
+Q8 Permutation importance top 20,0.6885
+Q8 Mutual information top 40,0.6809
+Q8 Permutation importance top 40,0.6945
+Q8 Mutual information top 60,0.6826
+Q8 Permutation importance top 60,0.7004
+Q8 Mutual information top 209,0.7021
+Q8 Permutation importance top 209,0.7021
+Q9 PCA 132 components (+ 5 categorical codes),0.6554
+Q9 PCA 153 components (+ 5 categorical codes),0.6545
+Q10 Base features (full training split),0.6954
+Q10 Final feature set (full training split),0.711

@@ -1,0 +1,8 @@
+About images
+Each pixel is a grayscale shade. Not full color — just a single intensity value:
+
+0 → white (no ink)
+16 → black (full ink)
+Values in between are shades of gray. So each of the 64 features is just "how dark is this pixel?"
+
+If it were a full color image (RGB), each pixel would need 3 values (red, green, blue), and an 8x8 image would have 8 x 8 x 3 = 192 features instead of 64.

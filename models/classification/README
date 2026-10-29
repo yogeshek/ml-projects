@@ -1,0 +1,8 @@
+select c.*,d.first_denial_message from claims__charges c
+left join claims__denials d on d.charge_id=c.charge_id
+where c.date_of_service between '2025-01-01' and '2025-03-31'
+and not exists (
+        select 1 from claims__denials d
+        where d.charge_id = c.charge_id
+            and d.denial_message ILIKE '%On-The-Fly ERA%'
+    ) ;
