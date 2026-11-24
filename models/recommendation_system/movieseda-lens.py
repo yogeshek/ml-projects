@@ -18,15 +18,15 @@ import ssl
 # with zipfile.ZipFile(zip_path, 'r') as z:
 #     z.extractall('.')
 
-df_data = pd.read_csv('ml-100k/u.data', sep='\t', header=None,
+df_data = pd.read_csv('../content_based_filtering/ml-100k/u.data', sep='\t', header=None,
                   names=['user_id', 'item_id', 'rating', 'timestamp'])
 # print(df_data.head())
 
-df_user= pd.read_csv('ml-100k/u.user', sep='\t', header=None,
+df_user= pd.read_csv('../content_based_filtering/ml-100k/u.user', sep='\t', header=None,
                 names=['user id' , 'age',  'gender',  'occupation',  'zip code'])
 # print(df_user.head())
 
-df_item = pd.read_csv('ml-100k/u.item', sep='|', encoding='latin-1', header=None)
+df_item = pd.read_csv('../content_based_filtering/ml-100k/u.item', sep='|', encoding='latin-1', header=None)
 # print(df_item.head())
 
 ################## find the weight as per the site

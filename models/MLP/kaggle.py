@@ -92,9 +92,27 @@ print(near_constant)
 # Hints: .value_counts(normalize=True).sort_index(), a bar chart
 # Note : balanced or not? which metric (macro F1) and what a "predict tier 2 always" baseline scores.
 
-print("\nPrice tier distribution:")
-print((train_df['price_tier'].value_counts(normalize=True).sort_index() * 100).round(2))
+#2a. count and % of each tier
+tier_counts = train_df['price_tier'].value_counts().sort_index()
+tier_pct = (tier_counts / len(train_df) * 100).round(2)
+print("\nPrice tier counts:")
+print(pd.DataFrame({'count': tier_counts, 'percent': tier_pct}))
 
+#2b. ratio of largest to smallest class
+ratio = tier_counts.max() / tier_counts.min()
+print(f"\nRatio of Largest to smallest class: {ratio:.2f}")
+
+#2c. any missing?
+missing_tiers = train_df['price_tier'].isna().sum()
+print(f"\nMissing price_tier values: {missing_tiers} ({missing_tiers / len(train_df) * 100:.2f}% of train)")
+
+#2d. bar chart of price_tier distribution
+import matplotlib.pyplot as plt
+tier_counts.plot(kind='bar', color='skyblue', edgecolor='black')
+plt.title('Price Tier Distribution')
+plt.xlabel('Price Tier')
+plt.ylabel('Count')
+plt.show()
 
 
 # =====================================================================
@@ -105,7 +123,10 @@ print((train_df['price_tier'].value_counts(normalize=True).sort_index() * 100).r
 #        Do the EDA below on the training part only.
 # Note : rows in train / validation; tier mix is the same in both (stratify).
 
+train_df = train_df.drop_duplicates(subset=train_df.columns.difference(['space_id']))
 
+from sklearn.model_selection import train_test_split
+train_df, val_df = train_test_split(train_df, test_size=0.2, stratify=train_df['price_tier'], random_state=42)
 
 # =====================================================================
 # STEP 4. Univariate EDA - one feature group at a time
@@ -115,6 +136,86 @@ print((train_df['price_tier'].value_counts(normalize=True).sort_index() * 100).r
 # Do   : for each column in the group -> profile(train_df, col, test_df)   (from column_eda.py)
 #        numeric: range, skew, zeros, outliers | text: top values, rare values, test-only values
 # Note : 2-4 bullets PER GROUP + surprises (near-constant, impossible values, lists/dates stored as text).
+
+rows = []
+for c in train_df.columns:
+    s = train_df[c]
+    row = {'column': c, 'dtype': str(s.dtype), 'missing_%': round(s.isna().mean() * 100, 1),
+           'distinct': s.nunique()}
+    if pd.api.types.is_numeric_dtype(s):
+        q1, q3 = s.quantile([0.25, 0.75])
+        row.update({'min': s.min(), 'median': s.median(), 'max': s.max(), 'skew': round(s.skew(), 2),
+                    'outlier_%': round(((s < q1 - 1.5 * (q3 - q1)) | (s > q3 + 1.5 * (q3 - q1))).mean() * 100, 1)})
+    else:
+        row['top_value'] = s.value_counts().index[0]
+        row['top_%'] = round(s.value_counts(normalize=True).iloc[0] * 100, 1)
+    rows.append(row)
+
+summary = pd.DataFrame(rows).set_index('column')
+print(summary.to_string())
+# num_summary = summary.select_dtypes(include=['number']).sort_values(by='missing_%', ascending=False)
+# text_summary = summary.select_dtypes(include=['object']).sort_values(by='missing_%', ascending=False)
+# from IPython.display import display
+# display(num_summary.style.background_gradient(cmap='Blues', subset=['missing_%', 'outlier_%']))
+# display(text_summary.style.background_gradient(cmap='Blues', subset=['missing_%', 'top_%']))  
+
+import matplotlib.pyplot as plt
+
+# Data for EDA: the TRAINING part only. After Step 3 is written, change this to:
+#   eda_df = X_train.assign(price_tier=y_train)
+eda_df = train_df
+
+# ---------- Example: one feature, 'zones' (Property group, likely the number of bedrooms) ----------
+col = 'zones'
+
+# --- 4a. Basic info: type, missing values, number of different values
+print(f"\n===== {col} =====")
+print("Data type        :", eda_df[col].dtype)
+print(f"Missing          : {eda_df[col].isna().sum():,} rows ({eda_df[col].isna().mean() * 100:.2f}%)")
+print("Distinct values  :", eda_df[col].nunique())
+
+# --- 4b. Summary statistics (missing values are ignored)
+print("\nSummary statistics:")
+print(eda_df[col].describe().round(2))
+
+# --- 4c. Most common values (useful because zones is a small whole-number count)
+print("\nMost common values (% of non-missing rows):")
+print((eda_df[col].value_counts(normalize=True).head(8) * 100).round(2))
+
+# --- 4d. Shape of the distribution
+print(f"\nSkew: {eda_df[col].skew():.2f}   (0 = symmetric, above 1 = long right tail)")
+print(f"Zeros: {(eda_df[col] == 0).mean() * 100:.2f}% of rows")
+
+# --- 4e. Outliers: IQR rule, and how extreme the top values are
+q1, q3 = eda_df[col].quantile([0.25, 0.75])
+iqr = q3 - q1
+lower, upper = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+outliers = eda_df[col][(eda_df[col] < lower) | (eda_df[col] > upper)]
+print(f"\nIQR rule: values outside {lower:g} to {upper:g} -> {len(outliers):,} rows ({len(outliers) / eda_df[col].notna().sum() * 100:.2f}%)")
+print(f"99th percentile: {eda_df[col].quantile(0.99):g}   |   max: {eda_df[col].max():g}")
+print("Largest values:", sorted(eda_df[col].dropna().unique())[-8:])
+
+# --- 4f. Does the test set look the same?
+print(f"\nTest missing: {test_df[col].isna().mean() * 100:.2f}%   |   test median: {test_df[col].median():g}   |   test max: {test_df[col].max():g}")
+
+# --- 4g. Plots: histogram (shape) and box plot (outliers)
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.5))
+axes[0].hist(eda_df[col].dropna().clip(upper=10), bins=range(0, 12), color='#2a78d6', edgecolor='white')
+axes[0].set_title(f'{col} distribution (10 = 10 or more)')
+axes[0].set_xlabel(col)
+axes[0].set_ylabel('Rows')
+axes[1].boxplot(eda_df[col].dropna(), vert=False)
+axes[1].set_title(f'{col} box plot (dots = IQR outliers)')
+plt.tight_layout()
+plt.show()
+
+# Notes for 'zones' (written after running):
+# - Numeric (float), whole-number room count: 36 distinct values, median 1, middle 50% between 1 and 2.
+# - 17.3% missing in train, 18.4% in test -> needs imputing; check in Step 5 whether missingness predicts the tier.
+# - Strong right skew (6.83): 58% have 1, 26% have 2, 10% have 3; only ~1% have 5 or more.
+# - Extremes: 99th percentile 5 but max 50 (values 31-50 exist) -> cap at the 99th percentile.
+# - IQR flags 5.2% (anything >= 4), but 4-5 bedrooms are genuine -> use the IQR only to find candidates.
+# - Test looks the same (median 1, max 50), so the same treatment works for both.
 
 
 
@@ -144,7 +245,8 @@ print((train_df['price_tier'].value_counts(normalize=True).sort_index() * 100).r
 # STEP 7. Data cleaning decisions
 # =====================================================================
 # Goal : fix data problems found in steps 1-6.
-# Do   : drop duplicates (train only); fix impossible/placeholder values (e.g. cap max_term_days);
+# Do   : (duplicates were already removed in Step 3, before the split - only report it here)
+#        fix impossible/placeholder values (e.g. cap max_term_days);
 #        decide which columns to drop (IDs, near-constant, redundant, mostly missing).
 # Note : one line per issue: problem -> error or genuine -> action -> reason.
 
@@ -188,6 +290,38 @@ print((train_df['price_tier'].value_counts(normalize=True).sort_index() * 100).r
 # Do   : DummyClassifier(most_frequent), then one simple real model (LogisticRegression or default HistGradientBoosting).
 #        Score with f1_score(y_val, pred, average='macro').
 # Note : baseline scores.
+# Needs: X_train_enc, y_train, X_val_enc, y_val from Step 10.
+
+import time
+from sklearn.dummy import DummyClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.metrics import f1_score, classification_report
+
+results = {}   # model name -> validation macro F1 (filled by score())
+
+# --- 11a. Helper: fit on train, predict validation, print and save the macro F1
+def score(name, model):
+    start = time.time()
+    model.fit(X_train_enc, y_train)
+    pred = model.predict(X_val_enc)
+    f1 = f1_score(y_val, pred, average='macro')
+    results[name] = round(f1, 4)
+    print(f"{name:35} macro F1 = {f1:.4f}   ({time.time() - start:.0f}s)")
+    return model
+
+# --- 11b. Dummy models: the floor (no learning at all)
+score('Dummy (most frequent)', DummyClassifier(strategy='most_frequent'))
+score('Dummy (stratified)', DummyClassifier(strategy='stratified', random_state=42))
+
+# --- 11c. One simple linear model and one default tree model
+score('LogisticRegression', LogisticRegression(max_iter=1000))
+hgb = score('HGB (default)', HistGradientBoostingClassifier(random_state=42))
+
+# Notes for Step 11 (fill in after running):
+# - Dummy most frequent = ..., stratified = ... -> the floor
+# - LogisticRegression = ... (straight-line model, misses curves and interactions)
+# - HGB default = 0.7018 on validation, 0.7039 on Kaggle -> validation can be trusted
 
 
 
@@ -198,7 +332,111 @@ print((train_df['price_tier'].value_counts(normalize=True).sort_index() * 100).r
 # Do   : try a few (LogisticRegression, RandomForest, HistGradientBoosting...); same features, same validation.
 #        Tune the best (learning_rate, max_leaf_nodes, max_iter...). Check classification_report per tier.
 # Note : table of model -> validation macro F1; weakest tier.
+# Tip  : run one model per cell - each can take a few minutes on Kaggle CPU.
 
+from lightgbm import LGBMClassifier
+from xgboost import XGBClassifier
+from catboost import CatBoostClassifier
+
+# --- 12a. Random Forest: many deep trees, each on a random sample; votes are averaged
+rf = score('RandomForest', RandomForestClassifier(
+    n_estimators=200, min_samples_leaf=2, max_features='sqrt', n_jobs=-1, random_state=42))
+
+# --- 12b. HGB tuned: smaller steps, more and bigger trees, stops when validation stops improving
+hgb_tuned = score('HGB (tuned)', HistGradientBoostingClassifier(
+    learning_rate=0.05, max_iter=1500, max_leaf_nodes=63, l2_regularization=1.0,
+    early_stopping=True, validation_fraction=0.1, n_iter_no_change=30, random_state=42))
+
+# --- 12c. HGB with RandomizedSearchCV: try random combinations of settings, keep the best
+#          Each combination is scored with 3-fold cross-validation (macro F1) on a 60,000-row sample
+#          of train, to keep it fast; the best settings are then refit on all train rows and scored on validation.
+from sklearn.model_selection import RandomizedSearchCV, StratifiedKFold
+
+param_options = {
+    'learning_rate': [0.03, 0.05, 0.08, 0.1],
+    'max_leaf_nodes': [31, 63, 127],
+    'min_samples_leaf': [20, 50, 100],
+    'l2_regularization': [0.0, 0.5, 1.0, 3.0],
+    'max_features': [0.5, 0.8, 1.0],          # share of columns each split may look at
+}
+
+search = RandomizedSearchCV(
+    HistGradientBoostingClassifier(max_iter=1000, early_stopping=True, validation_fraction=0.1,
+                                   n_iter_no_change=30, random_state=42),
+    param_distributions=param_options,
+    n_iter=15,                                 # 15 random combinations (out of 432)
+    scoring='f1_macro',
+    cv=StratifiedKFold(n_splits=3, shuffle=True, random_state=42),
+    n_jobs=-1, random_state=42, verbose=1)
+
+sample = X_train_enc.sample(60000, random_state=42)
+start = time.time()
+search.fit(sample, y_train.loc[sample.index])
+print(f"Search done in {time.time() - start:.0f}s")
+print("Best settings :", search.best_params_)
+print(f"Best CV macro F1 (sample): {search.best_score_:.4f}")
+
+# Top 5 combinations, to see which settings matter
+cv_table = pd.DataFrame(search.cv_results_).sort_values('rank_test_score')
+print(cv_table[['params', 'mean_test_score', 'std_test_score']].head(5).to_string())
+
+# Refit the best settings on ALL train rows and score on validation (same as every other model)
+hgb_search = score('HGB (RandomizedSearchCV)', HistGradientBoostingClassifier(
+    max_iter=1500, early_stopping=True, validation_fraction=0.1, n_iter_no_change=30,
+    random_state=42, **search.best_params_))
+
+# --- 12d. LightGBM: boosting like HGB, plus each tree sees 80% of rows and 80% of columns
+lgbm = score('LightGBM', LGBMClassifier(
+    n_estimators=1500, learning_rate=0.05, num_leaves=63,
+    subsample=0.8, subsample_freq=1, colsample_bytree=0.8,
+    random_state=42, n_jobs=-1, verbose=-1))
+
+# --- 12e. XGBoost: needs tiers 0-3, so subtract 1 to train and add 1 back after predicting
+start = time.time()
+xgb = XGBClassifier(n_estimators=800, learning_rate=0.05, max_depth=8,
+                    subsample=0.8, colsample_bytree=0.8,
+                    tree_method='hist', random_state=42, n_jobs=-1)
+xgb.fit(X_train_enc, y_train - 1)
+xgb_pred = xgb.predict(X_val_enc) + 1
+results['XGBoost'] = round(f1_score(y_val, xgb_pred, average='macro'), 4)
+print(f"{'XGBoost':35} macro F1 = {results['XGBoost']:.4f}   ({time.time() - start:.0f}s)")
+
+# --- 12f. CatBoost: boosting with symmetric trees (same split on every level), robust with default settings
+#          predict() returns a column (n rows x 1), so .ravel() flattens it to a plain list of tiers
+start = time.time()
+cat = CatBoostClassifier(iterations=1000, learning_rate=0.08, depth=8,
+                         random_seed=42, thread_count=-1, verbose=0)
+cat.fit(X_train_enc, y_train)
+cat_pred = cat.predict(X_val_enc).ravel()
+results['CatBoost'] = round(f1_score(y_val, cat_pred, average='macro'), 4)
+print(f"{'CatBoost':35} macro F1 = {results['CatBoost']:.4f}   ({time.time() - start:.0f}s)")
+
+# --- 12g. Balanced class weights: macro F1 counts all 4 tiers equally, so help the weaker ones
+lgbm_bal = score('LightGBM (balanced)', LGBMClassifier(
+    n_estimators=1500, learning_rate=0.05, num_leaves=63,
+    subsample=0.8, subsample_freq=1, colsample_bytree=0.8, class_weight='balanced',
+    random_state=42, n_jobs=-1, verbose=-1))
+
+# --- 12h. Comparison table: every model from Step 11 and Step 12, best first
+comparison = pd.DataFrame({'macro_F1': results}).sort_values('macro_F1', ascending=False)
+print(comparison)
+
+comparison['macro_F1'].sort_values().plot(kind='barh', color='#2a78d6', figsize=(8, 4))
+plt.title('Validation macro F1 by model')
+plt.xlabel('macro F1')
+plt.tight_layout()
+plt.show()
+
+# --- 12i. Per-tier report for the best model: which tier is weakest?
+best_model = lgbm   # change to the model with the highest score in the table above
+                    # (for XGBoost add + 1 to predict; for CatBoost add .ravel())
+print(classification_report(y_val, best_model.predict(X_val_enc)))
+
+# Notes for Step 12 (fill in after running):
+# - Best model: ... with macro F1 ... (vs HGB default 0.7018)
+# - Boosting (HGB / LightGBM / XGBoost / CatBoost) beats RandomForest / LogisticRegression because ...
+# - Balanced weights: helped / did not help macro F1
+# - Weakest tier: ... (usually a middle tier, confused with its neighbours)
 
 
 # =====================================================================

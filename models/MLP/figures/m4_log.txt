@@ -1,0 +1,119 @@
+Encoded: train (222904, 192), validation (55726, 192)
+Sample (60000, 192) | validation (55726, 192) | tier shares in sample {1: 0.237, 2: 0.292, 3: 0.218, 4: 0.252}
+
+Q1 - one default model per family
+  Q1 Dummy (most frequent)                           val F1 0.1130  train F1 0.1130   (0s)
+  Q1 Gaussian Naive Bayes                            val F1 0.4749  train F1 0.4790   (2s)
+  Q1 Logistic Regression                             val F1 0.6597  train F1 0.6657   (63s)
+  File "D:\projects\ML\ml-projects\venv\lib\site-packages\joblib\externals\loky\backend\context.py", line 257, in _count_physical_cores
+    cpu_info = subprocess.run(
+  File "C:\Users\YogeshEkambaramK\AppData\Local\Programs\Python\Python38\lib\subprocess.py", line 489, in run
+    with Popen(*popenargs, **kwargs) as process:
+  File "C:\Users\YogeshEkambaramK\AppData\Local\Programs\Python\Python38\lib\subprocess.py", line 854, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+  File "C:\Users\YogeshEkambaramK\AppData\Local\Programs\Python\Python38\lib\subprocess.py", line 1307, in _execute_child
+    hp, ht, pid, tid = _winapi.CreateProcess(executable, args,
+  Q1 KNN (k=5)                                       val F1 0.6065  train F1 0.7373   (48s)
+  Q1 MLP (128, 64)                                   val F1 0.6859  train F1 0.7553   (33s)
+  Q1 Decision Tree                                   val F1 0.5789  train F1 1.0000   (9s)
+  Q1 Random Forest                                   val F1 0.6841  train F1 1.0000   (15s)
+  Q1 HistGradientBoosting                            val F1 0.6917  train F1 0.7643   (51s)
+
+Q2 - Logistic Regression
+  Q2 LR C=0.001                                      val F1 0.6226  train F1 0.6242   (12s)
+  Q2 LR C=0.01                                       val F1 0.6506  train F1 0.6560   (17s)
+  Q2 LR C=0.1                                        val F1 0.6582  train F1 0.6648   (58s)
+  Q2 LR C=1                                          val F1 0.6596  train F1 0.6658   (96s)
+  Q2 LR C=10                                         val F1 0.6600  train F1 0.6662   (84s)
+  Q2 LR C=1 balanced                                 val F1 0.6619   (90s)
+  Q2 LR C=1 no log/scaling                           val F1 0.6101   (119s)
+
+Q3 - KNN and MLP
+  Q3 KNN k=1                                         val F1 0.5885   (51s)
+  Q3 KNN k=5                                         val F1 0.6065   (47s)
+  Q3 KNN k=15                                        val F1 0.6185   (48s)
+  Q3 KNN k=31                                        val F1 0.6203   (48s)
+  Q3 KNN k=61                                        val F1 0.6147   (49s)
+  Q3 KNN k=31 distance                               val F1 0.6268   (53s)
+  Q3 KNN k=31 no log/scaling                         val F1 0.3944   (48s)
+  Q3 MLP alpha=0.0001                                val F1 0.6859  train F1 0.7553   (33s)
+  Q3 MLP alpha=0.01                                  val F1 0.6854  train F1 0.7501   (32s)
+  Q3 MLP no log/scaling                              val F1 0.6581   (102s)
+
+Q4 - Decision Tree
+  Q4 DT depth=2                                      val F1 0.4286  train F1 0.4289   (2s)
+  Q4 DT depth=4                                      val F1 0.5144  train F1 0.5148   (3s)
+  Q4 DT depth=6                                      val F1 0.5791  train F1 0.5825   (7s)
+  Q4 DT depth=8                                      val F1 0.6076  train F1 0.6274   (7s)
+  Q4 DT depth=10                                     val F1 0.6228  train F1 0.6708   (8s)
+  Q4 DT depth=12                                     val F1 0.6239  train F1 0.7284   (8s)
+  Q4 DT depth=15                                     val F1 0.6128  train F1 0.8284   (7s)
+  Q4 DT depth=20                                     val F1 0.5914  train F1 0.9493   (10s)
+  Q4 DT depth=30                                     val F1 0.5795  train F1 0.9984   (12s)
+  Q4 DT depth=None                                   val F1 0.5789  train F1 1.0000   (9s)
+  Q4 DT min_samples_leaf=1                           val F1 0.5789  train F1 1.0000   (8s)
+  Q4 DT min_samples_leaf=5                           val F1 0.5925  train F1 0.8427   (6s)
+  Q4 DT min_samples_leaf=20                          val F1 0.6169  train F1 0.7221   (5s)
+  Q4 DT min_samples_leaf=50                          val F1 0.6220  train F1 0.6721   (5s)
+  Q4 DT min_samples_leaf=100                         val F1 0.6178  train F1 0.6483   (4s)
+  Q4 DT min_samples_leaf=200                         val F1 0.6095  train F1 0.6261   (4s)
+  Q4 DT depth=10 no log/scaling                      val F1 0.6229   (4s)
+  Q4 DT depth=10 entropy                             val F1 0.6249   (4s)
+
+Q5 - Bagging
+  Q5 RF n_estimators=10                              val F1 0.6331  train F1 0.9898   (3s)
+  Q5 RF n_estimators=25                              val F1 0.6623  train F1 0.9995   (6s)
+  Q5 RF n_estimators=50                              val F1 0.6759  train F1 1.0000   (8s)
+  Q5 RF n_estimators=100                             val F1 0.6841  train F1 1.0000   (17s)
+  Q5 RF n_estimators=200                             val F1 0.6865  train F1 1.0000   (34s)
+  Q5 RF max_features=sqrt                            val F1 0.6841   (14s)
+  Q5 RF max_features=0.2                             val F1 0.6930   (35s)
+  Q5 RF max_features=0.3                             val F1 0.6931   (42s)
+  Q5 RF max_features=0.5                             val F1 0.6912   (80s)
+  Q5 RF min_samples_leaf=1                           val F1 0.6841   (24s)
+  Q5 RF min_samples_leaf=2                           val F1 0.6787   (14s)
+  Q5 RF min_samples_leaf=5                           val F1 0.6699   (19s)
+  Q5 Bagging (100 full trees)                        val F1 0.6843   (186s)
+  Q5 Extra Trees (100)                               val F1 0.6729   (20s)
+  Q5 RF balanced_subsample                           val F1 0.6827   (16s)
+
+Q6 - Boosting
+  Q6 HGB lr=0.03                                     val F1 0.7034  train F1 0.8897   (540s)
+  Q6 HGB lr=0.05                                     val F1 0.7026  train F1 0.8757   (276s)
+  Q6 HGB lr=0.1                                      val F1 0.7003  train F1 0.8814   (144s)
+  Q6 HGB lr=0.3                                      val F1 0.6890  train F1 0.8752   (49s)
+  Q6 HGB leaves=15                                   val F1 0.7004  train F1 0.8752   (157s)
+  Q6 HGB leaves=31                                   val F1 0.7003  train F1 0.8814   (142s)
+  Q6 HGB leaves=63                                   val F1 0.7012  train F1 0.9368   (235s)
+  Q6 HGB leaves=127                                  val F1 0.7031  train F1 0.9591   (341s)
+  Q6 HGB no log/scaling                              val F1 0.6917   (93s)
+  Q6 LightGBM default                                val F1 0.6895   (9s)
+  Q6 XGBoost default                                 val F1 0.6967   (12s)
+  Q6 AdaBoost (200 stumps-depth3)                    val F1 0.6459   (227s)
+
+Q7 - Voting and Stacking
+  Q7 base lr                                         val F1 0.6596   (119s)
+  Q7 base rf                                         val F1 0.6865   (20s)
+  Q7 base hgb                                        val F1 0.7001   (159s)
+  Q7 Voting hard                                     val F1 0.6969   (290s)
+  Q7 Voting soft                                     val F1 0.7021   (293s)
+  Q7 Voting soft weights 1-1-2                       val F1 0.7033   (282s)
+  Q7 Stacking (LR meta, cv=3)                        val F1 0.7115   (1073s)
+  Q7 Stacking passthrough                            val F1 0.7133   (951s)
+
+Q8 - CV strategies and search strategies
+  hold-out [0.6878 0.6915 0.6909 0.6898 0.6918] | KFold [0.6924 0.6951 0.6892 0.6855 0.6838] | StratifiedKFold [0.6844 0.6809 0.6867 0.6961 0.6901]
+  Q8 Grid search (DT, 48 combos)                     best CV 0.6204  val F1 0.6228   (146s, 144 fits)
+    best params: {'criterion': 'gini', 'max_depth': 10, 'min_samples_leaf': 1}
+  Q8 Random search (DT, 12 combos)                   best CV 0.6204  val F1 0.6228   (27s, 36 fits)
+    best params: {'min_samples_leaf': 1, 'max_depth': 10, 'criterion': 'gini'}
+  Q8 Successive halving (DT, 48 combos)              best CV 0.6150  val F1 0.6074   (13s, 216 fits)
+    best params: {'criterion': 'gini', 'max_depth': 8, 'min_samples_leaf': 10}
+
+Q9 - tuning
+  Q9 LR grid                                         best CV 0.6606  val F1 0.6619   (504s, 24 fits)
+    best params: {'C': 1, 'class_weight': 'balanced'}
+  Q9 KNN grid                                        best CV 0.6186  val F1 0.6268   (406s, 24 fits)
+    best params: {'n_neighbors': 31, 'weights': 'distance'}
+  Q9 RF random                                       best CV 0.6840  val F1 0.6914   (707s, 30 fits)
+    best params: {'n_estimators': 100, 'min_samples_leaf': 2, 'max_features': 0.3, 'max_depth': None, 'class_weight': 'balanced_subsample'}

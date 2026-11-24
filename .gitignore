@@ -1,26 +1,30 @@
 # Python
-  venv/
-  __pycache__/
-  *.pyc
-  *.pyo
-  *.egg-info/
-  .pytest_cache/
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
 
-  # Jupyter
-  .ipynb_checkpoints/
+# Jupyter
+.ipynb_checkpoints/
 
-  # Data files (optional - if data is large)
-  data/*.csv
-  data/*.txt
+# Data files (kept on disk, not in git)
+*.csv
+*.zip
+*.npz
+# ...except the small result tables used by the MLP milestone reports
+!models/MLP/figures/*.csv
 
-  # Models
-  models/*.pkl
-  models/*.joblib
+# Saved models
+*.pkl
+*.joblib
 
-  # IDE
-  .vscode/
-  .idea/
+# IDE
+.vscode/
+.idea/
 
-  # OS
-  .DS_Store
-  Thumbs.db
+# OS
+.DS_Store
+Thumbs.db

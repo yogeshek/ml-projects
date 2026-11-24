@@ -1,0 +1,6 @@
+,before (default),after (tuned),change
+Logistic Regression,0.6597,0.6619,0.0022
+KNN,0.6065,0.6268,0.0202
+Decision Tree,0.5789,0.6228,0.0439
+Random Forest,0.6841,0.6914,0.0073
+HistGradientBoosting,0.6917,0.707,0.0153

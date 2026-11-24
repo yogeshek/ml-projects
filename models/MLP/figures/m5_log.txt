@@ -1,0 +1,127 @@
+Encoded: (222904, 192) (55726, 192)
+Random Forest   validation macro F1 = 0.7233
+HGBoost         validation macro F1 = 0.7330
+XGBoost         validation macro F1 = 0.7376   (viva notebook: 0.7371)
+
+# ===== Setup =====
+   (0s)
+
+# ===== Q3 =====  Characteristics that decide the metric: class balance and order of the target
+validation tier shares (%): {1: 23.7, 2: 29.2, 3: 21.8, 4: 25.2} | largest / smallest: 1.34
+rows in validation: 55726
+   (0s)
+
+# ===== Q4 =====  Overall performance of the selected models (all metrics, same validation rows)
+                         macro_F1  accuracy  balanced_accuracy  macro_precision  macro_recall  weighted_F1  quadratic_kappa  MAE_tiers  log_loss  ROC_AUC_ovr
+model                                                                                                                                                        
+XGBoost + tier-3 weight    0.7398    0.7402             0.7386           0.7422        0.7386       0.7415           0.8622     0.2827    0.6066       0.9265
+XGBoost                    0.7376    0.7410             0.7365           0.7404        0.7365       0.7401           0.8618     0.2837    0.6051       0.9265
+HGBoost                    0.7330    0.7363             0.7318           0.7356        0.7318       0.7354           0.8586     0.2893    0.6142       0.9244
+Random Forest              0.7233    0.7264             0.7227           0.7250        0.7227       0.7255           0.8488     0.3036    0.6734       0.9178
+Logistic Regression        0.6635    0.6701             0.6631           0.6680        0.6631       0.6669           0.8146     0.3693    0.7856       0.8841
+rank by macro F1   : {'XGBoost + tier-3 weight': 1, 'XGBoost': 2, 'HGBoost': 3, 'Random Forest': 4, 'Logistic Regression': 5}
+rank by ROC-AUC    : {'XGBoost + tier-3 weight': 1, 'XGBoost': 1, 'HGBoost': 3, 'Random Forest': 4, 'Logistic Regression': 5}
+rank by log loss   : {'XGBoost + tier-3 weight': 2, 'XGBoost': 1, 'HGBoost': 3, 'Random Forest': 4, 'Logistic Regression': 5}
+   (324s)
+
+# ===== Q5 =====  Comparison with baselines that ignore the features
+                         macro_F1  accuracy  balanced_accuracy  quadratic_kappa  log_loss  macro_F1_gain_vs_best_baseline
+model                                                                                                                    
+Dummy: most frequent       0.1130    0.2921             0.2500           0.0000   24.4516                         -0.1369
+Dummy: stratified          0.2499    0.2526             0.2499           0.0032   25.8139                          0.0000
+Dummy: uniform             0.2488    0.2494             0.2496           0.0015    1.3863                         -0.0011
+Logistic Regression        0.6635    0.6701             0.6631           0.8146    0.7856                          0.4136
+XGBoost                    0.7376    0.7410             0.7365           0.8618    0.6051                          0.4877
+XGBoost + tier-3 weight    0.7398    0.7402             0.7386           0.8622    0.6066                          0.4899
+   (1s)
+
+# ===== Q6 =====  Performance per class (tier)
+tier                         1      2      3      4
+model                                              
+HGBoost                  0.830  0.705  0.587  0.809
+Logistic Regression      0.771  0.636  0.484  0.763
+Random Forest            0.823  0.693  0.580  0.797
+XGBoost                  0.835  0.710  0.593  0.813
+XGBoost + tier-3 weight  0.835  0.706  0.612  0.807
+                        model  precision  recall     F1  support
+tier                                                            
+1     XGBoost + tier-3 weight      0.827   0.842  0.835    13232
+2     XGBoost + tier-3 weight      0.693   0.719  0.706    16275
+3     XGBoost + tier-3 weight      0.601   0.622  0.612    12150
+4     XGBoost + tier-3 weight      0.847   0.771  0.807    14069
+errors: 14,475 of 55,726 | between neighbouring tiers: 92.2% | 2+ tiers apart: 7.8%
+   (1794760042s)
+
+# ===== Q7 =====  Visual analysis: ROC / precision-recall curves and prediction confidence
+             rows  accuracy  mean_confidence
+bin                                         
+(0.0, 0.4]    651     0.364            0.369
+(0.4, 0.5]   4254     0.476            0.466
+(0.5, 0.6]  10022     0.557            0.550
+(0.6, 0.7]   9979     0.644            0.650
+(0.7, 0.8]   9483     0.757            0.749
+(0.8, 0.9]   7810     0.854            0.849
+(0.9, 1.0]  13527     0.970            0.966
+   (1794760044s)
+
+# ===== Q8 =====  What-if analysis: change one feature at a time and watch the predicted tier
+preprocessor check (should be ~0): 0.0
+         access_type   metro  max_seats  zones  workstations  utility_rooms  min_term_days  true_tier  predicted
+31009     whole_unit  MTR-05          2    1.0           1.0            1.0           32.0          3          2
+137360  private_zone  MTR-12          2    1.0           1.0            1.5            1.0          1          1
+143060    whole_unit  MTR-11          5    1.0           3.0            1.0            2.0          4          4
+                            case      feature      original                                           flips_at
+0  A: tier 3 predicted as tier 2  access_type    whole_unit  shared_zone->1, private_zone->1, managed_suite->1
+1  A: tier 3 predicted as tier 2    max_seats             2                                        8 -> tier 3
+2  A: tier 3 predicted as tier 2        zones           1.0                                        3 -> tier 3
+3  B: tier 1 predicted correctly  access_type  private_zone                                      whole_unit->2
+4  B: tier 1 predicted correctly    max_seats             2                                              never
+5  B: tier 1 predicted correctly        zones           1.0                                              never
+6  C: tier 4 predicted correctly  access_type    whole_unit                                              never
+7  C: tier 4 predicted correctly    max_seats             5                                        3 -> tier 3
+8  C: tier 4 predicted correctly        zones           1.0                                              never
+   (6s)
+
+# ===== Q9 =====  Error analysis of the best model
+correct                  False  True 
+max_seats                 3.00   3.00
+zones                     1.00   1.00
+workstations              2.00   2.00
+utility_rooms             1.00   1.00
+dist_from_centre          0.04   0.04
+review_count             11.00  12.00
+min_term_days             2.00   2.00
+facility_count           30.00  31.00
+operator_portfolio_size   3.00   5.00
+confidence: correct 0.788 | wrong 0.604
+tiers off among errors: {1: 0.922, 2: 0.068, 3: 0.01}
+                  error rate if 0  error rate if 1
+zones_missing               0.261            0.253
+has_reviews                 0.271            0.257
+operator_missing            0.260            0.294
+monthly_min                 0.266            0.227
+                rows  error_rate
+access_type                     
+managed_suite    264       0.239
+private_zone   13037       0.252
+shared_zone      368       0.090
+whole_unit     42057       0.264
+        rows  error_rate
+metro                   
+MTR-10  5667       0.316
+MTR-12  3674       0.312
+MTR-02  4198       0.294
+MTR-15  2419       0.290
+MTR-03  2109       0.286
+         access_type   metro  max_seats  zones  workstations  utility_rooms  min_term_days  true  pred  confidence
+96186     whole_unit  MTR-05          3    2.0           3.0            1.0            2.0     3     4    0.720511
+11064     whole_unit  MTR-10          4    1.0           8.0            1.0            1.0     1     2    0.520923
+172356    whole_unit  MTR-15          6    3.0           1.0            1.5            1.0     2     3    0.739839
+88161     whole_unit  MTR-11          2    1.0           1.0            1.0            5.0     3     2    0.623702
+261412  private_zone  MTR-08          2    1.0           1.0            1.0           30.0     1     2    0.662074
+34393     whole_unit  MTR-13          7    3.0           5.0            2.0            2.0     3     4    0.784131
+15204     whole_unit  MTR-02          4    1.0           2.0            1.0            2.0     2     3    0.666939
+123140    whole_unit  MTR-11          2    1.0           1.0            1.0            5.0     4     3    0.607562
+   (1s)
+
+Done. Figures in D:\projects\ML\ml-projects\models\MLP\figures
