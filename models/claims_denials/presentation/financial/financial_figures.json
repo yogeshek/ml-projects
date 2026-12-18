@@ -1,0 +1,191 @@
+{
+ "months": "Sep-Nov 2026 (test months, not used to train or tune the model)",
+ "lines": 107699,
+ "matched_to_payments_file": 107480,
+ "charges_all": 34075567.22,
+ "denied_lines": 18599,
+ "denied_charges": 5511476.11,
+ "flagged_lines": 5490,
+ "flagged_charges": 1357041.4700000002,
+ "flagged_denied_lines": 4005,
+ "flagged_denied_charges": 1015263.0700000001,
+ "flagged_not_denied_lines": 1485,
+ "share_denied_charges_flagged": 0.18420892148256088,
+ "nd_lines": 89100,
+ "nd_rate_all": 0.3105823558619786,
+ "nd_share_ins_paid": 0.7798316498316499,
+ "nd_paid_lines": 69483,
+ "nd_rate_ins_paid": 0.4317482115361655,
+ "nd_rate_ins_paid_2026-09": 0.44227342416589277,
+ "nd_share_ins_paid_2026-09": 0.7901038523835233,
+ "nd_rate_ins_paid_2026-10": 0.43380911175523934,
+ "nd_share_ins_paid_2026-10": 0.7887099459999525,
+ "nd_rate_ins_paid_2026-11": 0.40307525350632667,
+ "nd_share_ins_paid_2026-11": 0.7351052901900359,
+ "fd_expected_payment": 419417.5128968351,
+ "fd_expected_rate": 0.4131121531849229,
+ "fd_rate_source_share": {
+  "code+payer": 0.692,
+  "code": 0.242,
+  "overall": 0.066
+ },
+ "fd_paid_so_far": 23026.35,
+ "fd_at_stake_quarter": 396391.1628968351,
+ "fd_at_stake_year": 1585564.6515873405,
+ "fd_lines_expected_zero": 111,
+ "fd_top_codes": [
+  {
+   "code": "G9012",
+   "lines": 1856,
+   "charges": 588625.0,
+   "expected": 260389.0
+  },
+  {
+   "code": "G9008",
+   "lines": 270,
+   "charges": 110040.0,
+   "expected": 28475.0
+  },
+  {
+   "code": "99214",
+   "lines": 137,
+   "charges": 38561.0,
+   "expected": 16687.0
+  },
+  {
+   "code": "H0043",
+   "lines": 170,
+   "charges": 14450.0,
+   "expected": 14275.0
+  },
+  {
+   "code": "99213",
+   "lines": 152,
+   "charges": 30400.0,
+   "expected": 12273.0
+  },
+  {
+   "code": "G9007",
+   "lines": 292,
+   "charges": 43800.0,
+   "expected": 12183.0
+  }
+ ],
+ "fd_at_stake_year_fix25": 396391.1628968351,
+ "fd_at_stake_year_fix50": 792782.3257936703,
+ "fd_at_stake_year_fix75": 1189173.4886905053,
+ "thr0.49_flagged": 14486,
+ "thr0.49_denied_lines": 7583,
+ "thr0.49_denied_charges": 1828538.99,
+ "thr0.49_at_stake_quarter": 697217.3367095452,
+ "thr0.42_flagged": 20883,
+ "thr0.42_denied_lines": 10358,
+ "thr0.42_denied_charges": 2720964.27,
+ "thr0.42_at_stake_quarter": 1028241.8907904834,
+ "queue_scored_on": "2026-12-15",
+ "queue_lines": 8321,
+ "queue_flagged": 247,
+ "queue_flagged_charges": 52280.29,
+ "queue_expected_payment": 22172.636861720082,
+ "queue_precision_test": 0.7295081967213115,
+ "queue_expected_payment_x_precision": 16175.120333549898,
+ "fd_by_actual_reason": [
+  {
+   "reason": "Non-covered / benefit limit",
+   "lines": 1391,
+   "charges": 377750.96,
+   "at_stake": 157402.619,
+   "share": 0.397
+  },
+  {
+   "reason": "Duplicate",
+   "lines": 604,
+   "charges": 127899.01,
+   "at_stake": 62065.631,
+   "share": 0.157
+  },
+  {
+   "reason": "Authorization / referral",
+   "lines": 381,
+   "charges": 166878.03,
+   "at_stake": 52381.946,
+   "share": 0.132
+  },
+  {
+   "reason": "Missing information",
+   "lines": 333,
+   "charges": 73064.51,
+   "at_stake": 36619.127,
+   "share": 0.092
+  },
+  {
+   "reason": "Coding",
+   "lines": 261,
+   "charges": 104359.18,
+   "at_stake": 31714.092,
+   "share": 0.08
+  },
+  {
+   "reason": "COB / wrong payer",
+   "lines": 206,
+   "charges": 48301.19,
+   "at_stake": 16882.651,
+   "share": 0.043
+  },
+  {
+   "reason": "Bundling / inclusive",
+   "lines": 425,
+   "charges": 44919.07,
+   "at_stake": 13914.762,
+   "share": 0.035
+  },
+  {
+   "reason": "Provider / credentialing",
+   "lines": 162,
+   "charges": 31094.0,
+   "at_stake": 10932.645,
+   "share": 0.028
+  },
+  {
+   "reason": "Timely filing",
+   "lines": 57,
+   "charges": 17526.02,
+   "at_stake": 6913.362,
+   "share": 0.017
+  },
+  {
+   "reason": "Eligibility / coverage",
+   "lines": 67,
+   "charges": 16897.02,
+   "at_stake": 5205.191,
+   "share": 0.013
+  },
+  {
+   "reason": "Other",
+   "lines": 118,
+   "charges": 6574.08,
+   "at_stake": 2359.136,
+   "share": 0.006
+  }
+ ],
+ "g9012": {
+  "lines": 1856,
+  "at_stake": 250417.6889835797,
+  "top_payer": {
+   "KERN FAMILY HEALTHCARE": 1507,
+   "HEALTHNET": 137,
+   "LA CARE HEALTH PLAN": 135
+  },
+  "top_facility": {
+   "KERN ECM": 1497,
+   "La ECM": 359
+  },
+  "reasons": {
+   "Non-covered / benefit limit": 1001,
+   "Authorization / referral": 292,
+   "Duplicate": 289,
+   "Missing information": 130,
+   "Provider / credentialing": 73
+  }
+ }
+}

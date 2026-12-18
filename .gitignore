@@ -28,3 +28,19 @@ __pycache__/
 # OS
 .DS_Store
 Thumbs.db
+
+# Claims denial project: local extracts and trained models
+*.parquet
+models/claims_denials/data/
+models/claims_denials/artifacts/
+
+# shareable HTML dashboard: embeds grouped claim totals (2026-12-17)
+models/claims_denials/presentation/manager_dashboard/claims_denial_dashboard.html
+
+# Claims denial project: payer contracts (source PDF has PHI) and scratch outputs (2026-12-18, user: not in the repo)
+models/claims_denials/contracts/
+models/claims_denials/scratch/
+
+# Large local files kept out of git (2026-12-18: push of ~9 GB failed)
+models/classification/denial_prediction/saved_model/
+models/MLP/figures/m5_xgb_tuned.json

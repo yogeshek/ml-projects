@@ -1,0 +1,752 @@
+"""
+Claims denial model: demo dashboard (local only).
+
+Run from models/claims_denials/:   streamlit run app.py      (settings in .streamlit/config.toml: localhost only)
+Data: artifacts/results_table.pkl (built by build_results_table.py) and artifacts/test_flagged_drivers.csv
+(Step 15b SHAP drivers). Both are line-level and git-ignored.
+
+Version 4: two tabs.
+  - Work queue (prediction): "pretend today is 1 Nov 2025". Test lines (Nov 2025-Jan 2026) with outcomes hidden;
+    the lines the model flags (>= 0.60) are sorted by risk with the top-3 reasons. A switch reveals what happened.
+  - Model performance (history): version 3 content (denials vs flags by grouping and by month).
+The question box and the sidebar filters drive both tabs.
+Version 5: the queue also shows the Stage 2 likely denial reason (top 3, artifacts/test_flagged_stage2.csv from
+Step 17a) and who usually fixes it; the reveal switch adds the actual reason.
+Version 7 (2026-12-10): first tab "Dec 2026 work queue": charges posted Dec 2026 scored by the v2 model
+(artifacts/v2_2026nov/scored_charges_2026Dec.csv from Step 18). Sidebar filters and the question box apply to it too.
+Version 8 (2026-12-11): ONE model for everything (user decision): the newest trained run (v4_ncci, else v3_posting).
+  - Work queue: unbilled charges posted Dec 2026 onwards (artifacts/<tag>/scored_charges_unbilled.csv from
+    extract_data.py unbilled + score_new_charges.py). Billed lines leave the queue.
+  - Replay + history tabs: the SAME model's validation / test months (artifacts/<tag>/results_table.pkl, written by
+    claims_denials.py). Until that run has been trained, they fall back to the first run's files (artifacts/).
+"""
+import json
+import os
+import re
+
+import altair as alt
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from query_assistant import interpret
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# ONE model (decision 2026-12-11): the newest trained run. Its folder holds the history table, the test drivers and
+# reasons, and the scored work queue.
+MODEL_TAGS = ('v4_ncci', 'v3_posting')
+TODAY = pd.Timestamp.today().normalize()   # contract timely filing: days left = file-by date - today
+SOON_DAYS = 14                             # "due soon" window for the contract file-first list
+MODEL_TAG = next((t for t in MODEL_TAGS if os.path.exists(os.path.join(HERE, 'artifacts', t, 'stage2_catboost.cbm'))),
+                 MODEL_TAGS[-1])
+ART = os.path.join(HERE, 'artifacts', MODEL_TAG)
+# user-guide screenshots: DASHBOARD_DATA_DIR = a folder of MADE-UP data with the same files (presentation/user_guide/)
+DEMO_DIR = os.environ.get('DASHBOARD_DATA_DIR')
+if DEMO_DIR:
+    ART = DEMO_DIR
+HIST_DIR = ART if os.path.exists(os.path.join(ART, 'results_table.pkl')) else os.path.join(HERE, 'artifacts')
+LEGACY_HISTORY = HIST_DIR != ART                     # history from the first run (2025) until this run is retrained
+DATA = os.path.join(HIST_DIR, 'results_table.pkl')
+DRIVERS = os.path.join(HIST_DIR, 'test_flagged_drivers.csv')
+STAGE2 = os.path.join(HIST_DIR, 'test_flagged_stage2.csv')     # Step 17a: Stage 2 top-3 likely reasons
+HIST_CFG = os.path.join(HIST_DIR, 'scoring_config.json')
+HIST_SPLIT = (json.load(open(HIST_CFG)) if os.path.exists(HIST_CFG) else {})
+HIST_SPLIT.setdefault('train_end', '2025-08')
+HIST_SPLIT.setdefault('valid_end', '2025-10')
+# the work queue: unbilled charges scored by score_new_charges.py (older Dec file as a fallback)
+DEC = next((p for p in [os.path.join(ART, 'scored_charges_unbilled.csv'), os.path.join(ART, 'scored_charges_2026Dec.csv')]
+            if os.path.exists(p)), os.path.join(ART, 'scored_charges_unbilled.csv'))
+THRESHOLD, HIGH = 0.60, 0.80
+OUTPUT_LABELS = {'both': 'Chart + table', 'chart': 'Chart', 'table': 'Table'}   # matches query_assistant.OUTPUTS
+BLUE, ORANGE, GREY, RED = '#2a78d6', '#eb6834', '#6b7280', '#c0392b'
+
+# grouping columns the user can choose (shown only if present in the results table)
+GROUPINGS = {
+    'Facility': 'FACILITY_NAME',
+    'Rendering provider': 'RENDERING_PROVIDER',
+    'Payer (subgrouping)': 'PRI_PAYER_SUBGROUPING',
+    'Place of service': 'PLACE_OF_SERVICE',
+    'Specialty group': 'SPECIALTY_GROUP',
+    'Provider group': 'PROVIDER_GROUP',
+    'Procedure code type': 'code_type',
+    'Procedure code': 'CPT_BASE_CODE_ONLY',
+    'Posting month': 'month',              # v3 / v4 score at posting: SUBMIT_DATE = posting date
+}
+
+# Stage 2 root-cause class -> team that usually fixes it (project_steps.md, Step 16c)
+WHO_FIXES = {
+    'COB / wrong payer': 'Billing / COB', 'Eligibility / coverage': 'Front desk / registration',
+    'Authorization / referral': 'Prior-auth team', 'Bundling / inclusive': 'Coders', 'Coding': 'Coders',
+    'Missing information': 'Billing / clinic', 'Duplicate': 'Billing', 'Timely filing': 'Billing',
+    'Non-covered / benefit limit': 'Patient / financial counselling', 'Provider / credentialing': 'Credentialing',
+    'Other': 'Billing',
+}
+
+# model feature names -> words for the drivers column
+FRIENDLY = {
+    'PRI_PAYER_SUBGROUPING': 'Payer', 'PRIMARY_INSURANCE_NAME': 'Insurance plan',
+    'SEC_PAYER_SUBGROUPING': 'Secondary payer', 'CPT_BASE_CODE_ONLY': 'Procedure code',
+    'MODIFIER_1': 'Modifier 1', 'MODIFIER_2': 'Modifier 2', 'days_to_submit': 'Days from service to billing',
+    'days_to_post': 'Days from service to posting',
+    'prior_same_service_lines': 'Earlier lines for the same service', 'RENDERING_PROVIDER': 'Rendering provider',
+    'code_type': 'Code type', 'ENCOUNTER_REFERRING_PROVIDER': 'Referring provider', 'DX1': 'Primary diagnosis',
+    'days_left': 'Days left to file', 'CHARGES': 'Charge amount', 'PLACE_OF_SERVICE': 'Place of service',
+    'MCARE_FEE': 'Medicare fee', 'MCAL_FEE': 'Medi-Cal fee', 'PATIENT_AGE': 'Patient age',
+    'FACILITY_NAME': 'Facility', 'DX1_cat': 'Diagnosis 1 group', 'DX2_cat': 'Diagnosis 2 group',
+    'DX3_cat': 'Diagnosis 3 group', 'DX4_cat': 'Diagnosis 4 group', 'claim_total_charges': 'Claim total charges',
+    'claim_lines': 'Lines on the claim', 'claim_distinct_cpt': 'Distinct codes on the claim',
+    'SPECIALTY_GROUP': 'Specialty', 'n_modifiers': 'Number of modifiers',
+    # v4: CMS NCCI inputs
+    'ncci_ptp': 'NCCI bundling edit', 'ncci_is_col1': 'Main code of an NCCI pair', 'mue': 'Daily unit limit (MUE)',
+    'mue_mai': 'MUE type', 'units_over_mue': 'Units over the daily limit',
+    'day_units_over_mue': 'Day total units over the daily limit',
+}
+NCCI_PTP_TEXT = {'0': 'none', '1': 'bundled pair, modifier already on the line', '2': 'bundled pair, modifier missing',
+                 '3': 'bundled, no modifier allowed'}
+DRIVER_RE = re.compile(r'([A-Za-z0-9_]+) = (.*?) \(([+-][\d.]+)\)')
+
+st.set_page_config(page_title='Claims denial model', layout='wide')
+# =====================================================================================================================
+# How this file is organised
+#   constants (above)  file paths, threshold, grouping columns, who-fixes-it table, friendly names for model inputs
+#   load() / load_scored()   read the result files (cached; they reload when a file changes)
+#   question box       the typed question -> query_assistant.interpret() -> fills the sidebar controls
+#   sidebar            1. filters (all tabs)   2. grouping, number of groups, sort, Show (chart / table)
+#   TAB 0  Work queue (unbilled charges)  scored by score_new_charges.py (real forecast, no outcome yet)
+#   TAB 1  Work queue (replay of the test months)  "pretend it is <first test day>": outcomes hidden (reveal switch)
+#   TAB 2  Model performance (history)  denied vs flagged lines by grouping and by month
+# Run: streamlit run app.py (localhost only). Claude (Bedrock) sees only the question, never data rows.
+# =====================================================================================================================
+
+
+NUMERIC = {'days_to_submit', 'days_to_post', 'prior_same_service_lines', 'days_left', 'CHARGES', 'MCARE_FEE', 'MCAL_FEE', 'PATIENT_AGE',
+           'claim_total_charges', 'claim_lines', 'claim_distinct_cpt', 'n_modifiers', 'mue'}
+
+
+def friendly_value(col, v):
+    if v == 'NONE':
+        return 'none'
+    if col == 'ncci_ptp':
+        return NCCI_PTP_TEXT.get(str(v).split('.')[0], v)
+    if col in ('ncci_is_col1', 'units_over_mue', 'day_units_over_mue'):
+        return 'yes' if str(v).split('.')[0] == '1' else 'no'
+    if col not in NUMERIC:                 # codes such as 99306 stay as written
+        return v
+    try:
+        x = float(v)
+        return f'{x:,.0f}' if abs(x) >= 10 or x == int(x) else f'{x:.2f}'
+    except ValueError:
+        return v
+
+
+def friendly_reasons(text):
+    if not isinstance(text, str):
+        return ''
+    return '; '.join(f'{FRIENDLY.get(col, col)}: {friendly_value(col, val)}'
+                     for col, val, w in DRIVER_RE.findall(text) if float(w) > 0)
+
+
+@st.cache_data
+def load(path, modified, drivers_path, drivers_modified, stage2_path, stage2_modified):   # mtimes refresh the cache
+    d = pd.read_pickle(path)
+    d['CHARGE_ID'] = d['CHARGE_ID'].astype(str)
+    if drivers_path and os.path.exists(drivers_path):
+        dr = pd.read_csv(drivers_path, usecols=['CHARGE_ID', 'top_3_drivers'], dtype={'CHARGE_ID': str})
+        dr['reasons'] = dr['top_3_drivers'].map(friendly_reasons)
+        d = d.merge(dr[['CHARGE_ID', 'reasons']], on='CHARGE_ID', how='left')
+    if 'reasons' not in d:
+        d['reasons'] = ''
+    d['reasons'] = d['reasons'].fillna('')
+    if stage2_path and os.path.exists(stage2_path):
+        s2 = pd.read_csv(stage2_path, dtype={'CHARGE_ID': str})
+        s2['likely_reason'] = s2.apply(lambda r: ' · '.join(f"{r[f'reason_{k}']} {r[f'reason_{k}_p']:.0%}" for k in (1, 2, 3)),
+                                       axis=1)
+        s2['in_top3'] = [a in (r1, r2, r3) for a, r1, r2, r3 in
+                         zip(s2['actual_reason'], s2['reason_1'], s2['reason_2'], s2['reason_3'])]
+        d = d.merge(s2[['CHARGE_ID', 'reason_1', 'likely_reason', 'actual_reason', 'in_top3']], on='CHARGE_ID', how='left')
+        d['who_fixes'] = d['reason_1'].map(WHO_FIXES)
+    return d
+
+
+@st.cache_data
+def load_scored(path, modified):
+    """New charge lines scored by score_new_charges.py (outcome not known yet); billed lines are dropped."""
+    d = pd.read_csv(path, dtype={'CHARGE_ID': str, 'PLACE_OF_SERVICE': str})
+    if str(d['model_version'].iloc[0]).startswith(('v3', 'v4')):   # v3 / v4: the gap is service -> posting (scored before billing)
+        d['top_3_drivers'] = d['top_3_drivers'].fillna('').str.replace('days_to_submit =', 'days_to_post =', regex=False)
+    d['reasons'] = d['top_3_drivers'].map(friendly_reasons)
+    d['likely_reason'] = [' · '.join(f'{r} {p:.0%}' for r, p in zip(rs, ps)) for rs, ps in
+                          zip(d[['reason_1', 'reason_2', 'reason_3']].values, d[['reason_1_p', 'reason_2_p', 'reason_3_p']].values)]
+    d['who_fixes'] = d['reason_1'].map(WHO_FIXES)
+    d['outcome'] = 'No answer yet'
+    d.loc[d['outcome_known'] == 1, 'outcome'] = 'Answered, not denied'
+    d.loc[d['is_denied'] == 1, 'outcome'] = 'Denied'
+    if 'billed' in d:                                  # the work queue is for lines not billed yet
+        d = d[d['billed'] == 0]
+    return d
+
+
+if not os.path.exists(DATA):
+    st.error(f'Results table not found ({DATA}). It is written by the training run: '
+             f'`DENIAL_TAG={MODEL_TAG} python claims_denials.py`.')
+    st.stop()
+mtime = lambda f: os.path.getmtime(f) if os.path.exists(f) else 0
+df = load(DATA, mtime(DATA), DRIVERS, mtime(DRIVERS), STAGE2, mtime(STAGE2))
+dec = load_scored(DEC, mtime(DEC)) if os.path.exists(DEC) else None
+
+
+def line_of_business(d):
+    """ECM = a facility with ECM or Street Medicine in its name (KERN ECM, La ECM, KERN STREET MEDICINE, La Street Medicine);
+    every other facility = Non-ECM (user, 2026-12-17)."""
+    if d is None or 'FACILITY_NAME' not in d:
+        return d
+    is_ecm = d['FACILITY_NAME'].astype(str).str.contains(r'\bECM\b|\bSTREET\s+MEDICINE\b', case=False, regex=True)
+    return d.assign(line_of_business=np.where(is_ecm, 'ECM', 'Non-ECM'))
+
+
+df, dec = line_of_business(df), line_of_business(dec)
+HAS_STAGE2 = 'reason_1' in df.columns
+
+
+def month_range(part_):
+    m = pd.PeriodIndex(df.loc[df['split'] == part_, 'month'].unique(), freq='M').sort_values()
+    return f"{m[0].strftime('%b %Y')} - {m[-1].strftime('%b %Y')}" if len(m) else ''
+
+
+if LEGACY_HISTORY:   # first run: split by service month, so the submit months overlap; keep its own labels
+    PERIOD_LABELS = {'valid': 'Validation (Sep-Oct 2025)', 'test': 'Test (Nov 2025-Jan 2026)'}
+    VALID_LABEL, TEST_LABEL = 'Sep-Oct 2025', 'Nov 2025 - Jan 2026'
+else:
+    # the split is by posting month (scoring_config), not by the submit month shown in the table
+    _p = lambda per: per.strftime('%b %Y')
+    _v0, _v1 = pd.Period(HIST_SPLIT['train_end'], 'M') + 1, pd.Period(HIST_SPLIT['valid_end'], 'M')
+    _t1 = max(pd.Period(m, 'M') for m in df.loc[df['split'] == 'test', 'month'].unique())
+    VALID_LABEL, TEST_LABEL = f'{_p(_v0)} - {_p(_v1)}', f'{_p(_v1 + 1)} - {_p(_t1)}'
+    PERIOD_LABELS = {'valid': f'Validation ({VALID_LABEL})', 'test': f'Test ({TEST_LABEL})'}
+TRAIN_LABEL = f"Jan 2025 - {pd.Period(HIST_SPLIT['train_end'], 'M').strftime('%b %Y')}"
+TEST_START = (pd.Period(HIST_SPLIT['valid_end'], 'M') + 1).start_time.strftime('%d %B %Y').lstrip('0')
+_mcfg = os.path.join(ART, 'scoring_config.json')
+_mend = json.load(open(_mcfg)).get('train_end', '2026-06') if os.path.exists(_mcfg) else '2026-06'
+TRAIN_LABEL_MODEL = f"Jan 2025 - {pd.Period(_mend, 'M').strftime('%b %Y')}"
+groupings = {label: col for label, col in GROUPINGS.items() if col in df.columns}
+
+
+def options(d, col):
+    return sorted(d[col].dropna().astype(str).unique())
+
+
+# ---------------------------------------------------------------- question box (fills the controls below)
+FILTERS = [('Line of business', 'line_of_business'), ('Facility', 'FACILITY_NAME'), ('Payer (subgrouping)', 'PRI_PAYER_SUBGROUPING'),
+           ('Rendering provider', 'RENDERING_PROVIDER')]
+FILTERS = [(lab, col) for lab, col in FILTERS if col in df.columns]
+values_by_filter = {lab: sorted(set(options(df, col)) | (set(options(dec, col)) if dec is not None and col in dec else set()))
+                    for lab, col in FILTERS}                     # names from both the history and the work-queue lines
+
+st.title('Claims denial model')
+if DEMO_DIR:
+    st.caption(':orange[**Demo data:** made-up lines for the user guide, not real charges.]')
+with st.form('ask', clear_on_submit=False):
+    q_col, b_col, c_col = st.columns([6, 1, 1.4])
+    question = q_col.text_input('Ask a question', placeholder='e.g. risky lines by rendering provider for Pomona',
+                                label_visibility='collapsed')
+    use_claude = c_col.toggle('Use Claude', value=True, help='Off = simple keyword parser (works offline)')
+    asked = b_col.form_submit_button('Ask', use_container_width=True)
+if asked and question.strip():
+    spec, source, note = interpret(question, list(groupings), values_by_filter, use_claude=use_claude)
+    st.session_state['period'] = spec['period'] or ['valid', 'test']
+    for lab, _ in FILTERS:
+        st.session_state[f'flt_{lab}'] = spec['resolved_filters'].get(lab, [])
+    st.session_state['group'] = spec['group_by']
+    if spec.get('sort_by') in ('Denied lines', 'Denial rate'):
+        st.session_state['sort'] = spec['sort_by']
+    if spec.get('top_n'):
+        st.session_state['top_n'] = int(min(40, max(5, spec['top_n'])))
+    st.session_state['output'] = spec.get('output', 'both')
+    st.session_state['last_answer'] = (question, spec, source, note)
+    st.rerun()
+if 'last_answer' in st.session_state:
+    q_, spec_, source_, note_ = st.session_state['last_answer']
+    unmatched = [f"{lab}: {', '.join(names)}" for lab, names in spec_.get('filters', {}).items()
+                 if lab != 'Period' and names and not spec_['resolved_filters'].get(lab)]
+    NL = '  \n'                                       # Markdown line break
+    st.info(f"**Understood as:** {spec_.get('explanation', '')}" + NL
+            + f"Group by **{spec_['group_by']}**"
+            + ''.join(f" · {lab} = {', '.join(v[:3])}{' …' if len(v) > 3 else ''}" for lab, v in spec_['resolved_filters'].items())
+            + (f" · Period = {', '.join(spec_['period'])}" if spec_['period'] else '')
+            + f" · Show **{OUTPUT_LABELS[spec_.get('output', 'both')].lower()}**"
+            + NL + f"*Source: {source_}{' · ' + note_ if note_ else ''}. You can change any control in the sidebar.*")
+    if unmatched:
+        st.warning('No matching name found for ' + '; '.join(unmatched) + '. Check the spelling or pick from the sidebar.')
+    if spec_.get('unsupported'):
+        st.warning(f"**Not shown (this page can't do it yet):** {spec_['unsupported']}")
+
+# ---------------------------------------------------------------- sidebar: filters (both tabs) + breakdown
+st.sidebar.header('1. Filter the lines')
+entity = df
+dec_entity = dec
+active = []
+for label, col in FILTERS:
+    picked = st.sidebar.multiselect(f'{label} (empty = all)', values_by_filter[label], key=f'flt_{label}')
+    if picked:
+        entity = entity[entity[col].astype(str).isin(picked)]
+        if dec_entity is not None and col in dec_entity:
+            dec_entity = dec_entity[dec_entity[col].astype(str).isin(picked)]
+        active.append(f"{label}: {', '.join(picked[:3])}{' …' if len(picked) > 3 else ''}")
+st.session_state.setdefault('period', ['valid', 'test'])     # default set here, not in the widget (avoids a warning)
+part = st.sidebar.multiselect('Period (history tab only)', ['valid', 'test'], key='period',
+                              format_func=PERIOD_LABELS.get)
+
+st.sidebar.header('2. Break down by')
+group_label = st.sidebar.selectbox('Group the results by', list(groupings), index=0, key='group')
+group_col = groupings[group_label]
+top_n = st.sidebar.slider('Groups to show in the chart', 5, 40, 15, key='top_n')
+sort_by = st.sidebar.radio('Order the history chart by', ['Denied lines', 'Denial rate'], horizontal=True, key='sort')
+min_lines = st.sidebar.number_input('Hide groups with fewer lines than', min_value=0, value=20, step=10, key='min_lines')
+output = st.sidebar.radio('Show', list(OUTPUT_LABELS), format_func=OUTPUT_LABELS.get, horizontal=True, key='output')
+show_chart, show_table = output in ('both', 'chart'), output in ('both', 'table')
+if st.sidebar.button('Reset all'):
+    for key_ in list(st.session_state):
+        del st.session_state[key_]
+    st.rerun()
+
+filters_note = f"  **Filters:** {' · '.join(active)}" if active else ''
+
+
+def summarise(d):
+    tp = int(((d['flag'] == 1) & (d['is_denied'] == 1)).sum())
+    flagged, denied = int(d['flag'].sum()), int(d['is_denied'].sum())
+    return pd.Series({'lines': len(d), 'denied': denied, 'denial_rate': denied / len(d),
+                      'flagged': flagged, 'precision': tp / flagged if flagged else float('nan'),
+                      'recall': tp / denied if denied else float('nan'),
+                      'denied_charges': d.loc[d['is_denied'] == 1, 'CHARGES'].sum()})
+
+
+FMT = {'lines': '{:,.0f}', 'denied': '{:,.0f}', 'flagged': '{:,.0f}', 'denial_rate': '{:.1%}',
+       'precision': '{:.1%}', 'recall': '{:.1%}', 'denied_charges': '${:,.0f}'}
+NICE = {'lines': 'Lines', 'denied': 'Denied', 'denial_rate': 'Denial rate', 'flagged': 'Flagged',
+        'precision': 'Precision', 'recall': 'Recall', 'denied_charges': 'Denied charges'}
+NICE_FMT = {NICE[k]: v for k, v in FMT.items()}
+
+tab_d, tab_q, tab_h = st.tabs(['Work queue (unbilled charges)', 'Work queue (replay of the test months)',
+                               'Model performance (history)'])
+
+# ================================================================ TAB 0: work queue (unbilled charges, Dec 2026 onwards)
+with tab_d:
+    if dec is None:
+        st.warning('No scored file yet. Run `python extract_data.py unbilled`, then '
+                   '`python score_new_charges.py --input data/charges_unbilled.csv`.')
+    else:
+        version = dec['model_version'].iloc[0] if 'model_version' in dec else MODEL_TAG
+        scored_on = pd.Timestamp(mtime(DEC), unit='s').strftime('%d %b %Y')
+        st.caption(f'**Charge lines posted from December 2026 that are not billed yet**, scored on {scored_on} by model '
+                   f'{version} (learned from charges posted {TRAIN_LABEL_MODEL}). '
+                   'This is a real forecast: no payer answer yet. Once a line is billed it leaves the queue. '
+                   f'Lines with a denial risk of {THRESHOLD:.0%} or more are flagged for review.' + filters_note)
+        if os.path.basename(DEC) != 'scored_charges_unbilled.csv':
+            st.info('Showing the earlier December extract (lines not billed at the time of that extract). For the daily queue run '
+                    '`python extract_data.py unbilled` and `python score_new_charges.py --input data/charges_unbilled.csv`.')
+        d_in = dec_entity
+        if d_in.empty:
+            st.warning('No December lines match the filters.')
+        else:
+            d_q = d_in[d_in['p'] >= THRESHOLD].copy()
+            # no "payer answer" tile / outcome column here (2026-12-15): unbilled lines have no payer answer; the few
+            # transactions on them are co-pays / adjustments posted before billing, not a payer decision
+            k = st.columns(4)
+            k[0].metric('Lines scored', f'{len(d_in):,}')
+            k[1].metric('Flagged for review', f'{len(d_q):,}')
+            k[2].metric('High risk (>= 0.80)', f"{int((d_q['p'] >= HIGH).sum()):,}")
+            k[3].metric('Charges at risk (flagged lines)', f"${d_q['CHARGES'].sum():,.0f}")
+
+            # -------- where the risk is
+            d_group_label, d_group_col = group_label, group_col
+            if d_group_col not in d_in.columns:
+                d_group_label, d_group_col = 'Facility', 'FACILITY_NAME'
+                st.caption(f'"{group_label}" is not available for the December lines; grouped by facility instead.')
+            st.subheader(f'Where the risk is: flagged lines by {d_group_label.lower()}')
+            gd = (d_in.assign(grp=d_in[d_group_col].astype(str), at_risk=d_in['CHARGES'].where(d_in['flag'] == 1, 0),
+                              high=(d_in['p'] >= HIGH).astype(int))
+                  .groupby('grp').agg(lines=('flag', 'size'), flagged=('flag', 'sum'), high=('high', 'sum'),
+                                      at_risk=('at_risk', 'sum'), mean_risk=('p', 'mean'))
+                  .reset_index())
+            gd = gd[(gd['lines'] >= min_lines) & (gd['flagged'] > 0)]
+            if gd.empty:
+                st.info('No group has flagged lines with these settings (try a lower "Hide groups with fewer lines than").')
+            else:
+                gd['share_flagged'] = gd['flagged'] / gd['lines']
+                topd = gd.sort_values('flagged', ascending=False).head(top_n)
+                bars = (alt.Chart(topd).mark_bar(color=ORANGE, cornerRadiusEnd=4)
+                        .encode(y=alt.Y('grp:N', sort='-x', title=None), x=alt.X('flagged:Q', title='Flagged lines'),
+                                tooltip=[alt.Tooltip('grp:N', title=d_group_label),
+                                         alt.Tooltip('lines:Q', format=',', title='Lines scored'),
+                                         alt.Tooltip('flagged:Q', format=',', title='Flagged'),
+                                         alt.Tooltip('share_flagged:Q', format='.1%', title='Share flagged'),
+                                         alt.Tooltip('at_risk:Q', format='$,.0f', title='Charges at risk')])
+                        .properties(height=max(250, 22 * len(topd))))
+                labels = bars.mark_text(align='left', dx=4, color=GREY).encode(text=alt.Text('at_risk:Q', format='$,.0f'))
+                if show_chart:
+                    st.altair_chart((bars + labels).properties(padding={'left': 5, 'top': 5, 'bottom': 5, 'right': 70}).configure_axis(grid=False, labelLimit=320, labelOverlap=False), use_container_width=True)
+                    st.caption(f'Bars: flagged lines. Label: charges at risk. Showing {len(topd)} of {len(gd)} groups.')
+                if show_table:
+                    td = gd.sort_values('flagged', ascending=False)
+                    td = pd.DataFrame({d_group_label: td['grp'], 'Lines scored': td['lines'], 'Flagged': td['flagged'],
+                                       'High risk (>= 0.80)': td['high'], 'Share flagged': td['share_flagged'],
+                                       'Average risk': td['mean_risk'], 'Charges at risk': td['at_risk']})
+                    st.dataframe(td.style.format({'Lines scored': '{:,.0f}', 'Flagged': '{:,.0f}',
+                                                  'High risk (>= 0.80)': '{:,.0f}', 'Share flagged': '{:.1%}',
+                                                  'Average risk': '{:.2f}', 'Charges at risk': '${:,.0f}'}),
+                                 use_container_width=True, hide_index=True)
+                    st.download_button('Download this table (CSV)', td.to_csv(index=False).encode(),
+                                       file_name=f'dec2026_flagged_by_{d_group_col}.csv', key='dl_dec_group')
+
+            # -------- likely denial reasons
+            if len(d_q):
+                st.subheader('Likely denial reasons in the queue (predicted by the reason model)')
+                rd = (d_q.groupby('reason_1').agg(flagged=('p', 'size'), at_risk=('CHARGES', 'sum')).reset_index()
+                      .rename(columns={'reason_1': 'reason'}))
+                rd['who_fixes'] = rd['reason'].map(WHO_FIXES).fillna('')
+                bars2 = (alt.Chart(rd).mark_bar(color=BLUE, cornerRadiusEnd=4)
+                         .encode(y=alt.Y('reason:N', sort='-x', title=None), x=alt.X('flagged:Q', title='Flagged lines'),
+                                 tooltip=[alt.Tooltip('reason:N', title='Likely reason'),
+                                          alt.Tooltip('who_fixes:N', title='Who fixes it'),
+                                          alt.Tooltip('flagged:Q', format=',', title='Flagged lines'),
+                                          alt.Tooltip('at_risk:Q', format='$,.0f', title='Charges at risk')])
+                         .properties(height=max(200, 26 * len(rd))))
+                labels2 = bars2.mark_text(align='left', dx=4, color=GREY).encode(text=alt.Text('at_risk:Q', format='$,.0f'))
+                if show_chart:
+                    st.altair_chart((bars2 + labels2).properties(padding={'left': 5, 'top': 5, 'bottom': 5, 'right': 70}).configure_axis(grid=False, labelLimit=320, labelOverlap=False), use_container_width=True)
+                if show_table:
+                    rt = rd.sort_values('flagged', ascending=False)
+                    rt = pd.DataFrame({'Likely reason': rt['reason'], 'Who fixes it': rt['who_fixes'],
+                                       'Flagged lines': rt['flagged'], 'Share of queue': rt['flagged'] / rt['flagged'].sum(),
+                                       'Charges at risk': rt['at_risk']})
+                    st.dataframe(rt.style.format({'Flagged lines': '{:,.0f}', 'Share of queue': '{:.1%}',
+                                                  'Charges at risk': '${:,.0f}'}),
+                                 use_container_width=True, hide_index=True)
+                    st.download_button('Download this table (CSV)', rt.to_csv(index=False).encode(),
+                                       file_name='dec2026_flagged_by_likely_reason.csv', key='dl_dec_reasons')
+
+            # -------- the queue
+            st.subheader('Review queue: highest risk first')
+            if d_q.empty:
+                st.info('No lines are flagged with these filters.')
+            else:
+                d_q = d_q.sort_values('p', ascending=False)
+                cols = {'CHARGE_ID': 'Charge ID', 'SUBMIT_DATE': 'Posted', 'p': 'Denial risk', 'risk_band': 'Risk band',
+                        'CHARGES': 'Charge $', 'FACILITY_NAME': 'Facility', 'RENDERING_PROVIDER': 'Rendering provider',
+                        'PRI_PAYER_SUBGROUPING': 'Payer', 'CPT_BASE_CODE_ONLY': 'Code',
+                        'likely_reason': 'Likely denial reason (top 3)', 'who_fixes': 'Who fixes it',
+                        'reasons': 'Why it looks risky (model drivers)', 'ncci_note': 'CMS NCCI lookup',
+                        'contract_note': 'Contract rule', 'contract_file_by': 'Contract file-by'}
+                show = d_q[[c for c in cols if c in d_q.columns]].rename(columns=cols)
+                show['Posted'] = pd.to_datetime(show['Posted']).dt.date
+                if 'Contract rule' in show:
+                    show['Contract rule'] = show['Contract rule'].fillna('')
+                    fb = pd.to_datetime(show['Contract file-by'], errors='coerce')
+                    show['Contract file-by'] = fb.dt.date
+                    show['Days left to file'] = (fb - TODAY).dt.days.astype('Int64')
+                    st.caption(f"**Contract rule:** {int((show['Contract rule'] != '').sum()):,} of these lines have a payer "
+                               'contract on file (PVMG / Upland: contracts/pvmg_upland_cmg_pcp_rules.csv). The rule is a '
+                               'lookup for the reviewer, not a model input. **Days left to file** = contract timely filing '
+                               'limit (120 days from the date of service) minus today.')
+                if 'CMS NCCI lookup' in show:
+                    show['CMS NCCI lookup'] = show['CMS NCCI lookup'].fillna('')
+                    n_ncci = int((show['CMS NCCI lookup'] != '').sum())
+                    st.caption(f'**CMS NCCI lookup:** {n_ncci:,} of these lines hit a Medicare bundling (PTP) or unit '
+                               '(MUE) edit. It is shown for the reviewer; the risk score already uses it, weighted by '
+                               'how strictly each payer applied these edits in the training data.')
+                st.caption(f"{len(d_q):,} flagged lines, not billed yet: fix them before billing.")
+                st.dataframe(show, use_container_width=True, hide_index=True,
+                             column_config={'Denial risk': st.column_config.ProgressColumn(
+                                                'Denial risk', format='%.2f', min_value=0.0, max_value=1.0),
+                                            'Charge $': st.column_config.NumberColumn(format='$%.0f'),
+                                            'Likely denial reason (top 3)': st.column_config.TextColumn(width='large'),
+                                            'Why it looks risky (model drivers)': st.column_config.TextColumn(width='large'),
+                                            'CMS NCCI lookup': st.column_config.TextColumn(width='large'),
+                                            'Contract rule': st.column_config.TextColumn(width='large')})
+                st.download_button('Download the review queue (CSV)', show.to_csv(index=False).encode(),
+                                   file_name='dec2026_review_queue.csv', key='dl_dec_queue')
+
+            # -------- contract checks: every unbilled line of a payer with a contract on file, flagged or not
+            if 'contract_file_by' in d_in.columns and d_in['contract_file_by'].notna().any():
+                st.subheader('Contract checks: timely filing and contract rules (all unbilled lines, flagged or not)')
+                cq = d_in[d_in['contract_file_by'].notna()].copy()
+                cq['file_by'] = pd.to_datetime(cq['contract_file_by'], errors='coerce')
+                cq['days_left'] = (cq['file_by'] - TODAY).dt.days
+                late, soon = cq[cq['days_left'] < 0], cq[(cq['days_left'] >= 0) & (cq['days_left'] <= SOON_DAYS)]
+                k2 = st.columns(4)
+                k2[0].metric('Lines with a contract on file', f'{len(cq):,}')
+                k2[1].metric('Past the filing limit', f'{len(late):,}', help='Date of service + 120 days is before today: '
+                             'the IPA will deny for timely filing unless an exception applies (e.g. a primary payer EOB).')
+                k2[2].metric(f'Due within {SOON_DAYS} days', f'{len(soon):,}')
+                k2[3].metric('Charges past or due soon', f"${pd.concat([late, soon])['CHARGES'].sum():,.0f}")
+                bands = pd.cut(cq['days_left'], [-10**6, -1, SOON_DAYS, 30, 60, 10**6],
+                               labels=['Past the limit', f'0-{SOON_DAYS} days', f'{SOON_DAYS + 1}-30 days', '31-60 days',
+                                       'More than 60 days'])
+                bt = (cq.assign(band=bands).groupby('band', observed=False)
+                      .agg(lines=('CHARGES', 'size'), charges=('CHARGES', 'sum')).reset_index())
+                rt2 = (cq.assign(rule=cq['contract_note'].fillna('').str.split(' · ').str[0]
+                                 .str.extract(r'\((R-\d+|V-\w+)\)$')[0].fillna('-'),
+                                 text=cq['contract_note'].fillna('').str.split(' · ').str[0])
+                       .groupby(['rule', 'text']).agg(lines=('CHARGES', 'size'), flagged=('flag', 'sum'),
+                                                      charges=('CHARGES', 'sum'))
+                       .reset_index().sort_values('lines', ascending=False))
+                c1, c2 = st.columns([1, 2])
+                with c1:
+                    st.caption('**Days left to file** (contract limit minus today)')
+                    st.dataframe(bt.rename(columns={'band': 'Days left', 'lines': 'Lines', 'charges': 'Charges'})
+                                 .style.format({'Lines': '{:,.0f}', 'Charges': '${:,.0f}'}),
+                                 use_container_width=True, hide_index=True)
+                with c2:
+                    st.caption('**Main contract rule per line** (first rule shown; a line can have up to 3)')
+                    st.dataframe(rt2.rename(columns={'rule': 'Rule', 'text': 'Contract rule', 'lines': 'Lines',
+                                                     'flagged': 'Flagged', 'charges': 'Charges'})
+                                 .style.format({'Lines': '{:,.0f}', 'Flagged': '{:,.0f}', 'Charges': '${:,.0f}'}),
+                                 use_container_width=True, hide_index=True,
+                                 column_config={'Contract rule': st.column_config.TextColumn(width='large')})
+                st.caption('**File first:** lines past the limit or due soon, oldest date of service first.')
+                urgent = pd.concat([late, soon]).sort_values('days_left')
+                if urgent.empty:
+                    st.info(f'No line is past the filing limit or due within {SOON_DAYS} days.')
+                else:
+                    ucols = {'CHARGE_ID': 'Charge ID', 'DATE_OF_SERVICE': 'Date of service', 'file_by': 'Contract file-by',
+                             'days_left': 'Days left to file', 'CHARGES': 'Charge $', 'FACILITY_NAME': 'Facility',
+                             'PRI_PAYER_SUBGROUPING': 'Payer', 'contract_lob': 'Line of business',
+                             'CPT_BASE_CODE_ONLY': 'Code', 'p': 'Denial risk', 'contract_note': 'Contract rule'}
+                    ushow = urgent[[c for c in ucols if c in urgent.columns]].rename(columns=ucols)
+                    for c in ('Date of service', 'Contract file-by'):
+                        ushow[c] = pd.to_datetime(ushow[c]).dt.date
+                    st.dataframe(ushow, use_container_width=True, hide_index=True,
+                                 column_config={'Denial risk': st.column_config.ProgressColumn(
+                                                    'Denial risk', format='%.2f', min_value=0.0, max_value=1.0),
+                                                'Charge $': st.column_config.NumberColumn(format='$%.0f'),
+                                                'Contract rule': st.column_config.TextColumn(width='large')})
+                    st.download_button('Download the file-first list (CSV)', ushow.to_csv(index=False).encode(),
+                                       file_name='contract_file_first.csv', key='dl_contract_urgent')
+
+# ================================================================ TAB 1: work queue (prediction)
+with tab_q:
+    incoming = entity[entity['split'] == 'test']
+    st.caption(f"**Pretend today is {TEST_START}.** The model learned from {TRAIN_LABEL} (tuned on "
+               f"{VALID_LABEL}) and has never seen these lines. Below are the charge lines of "
+               f"{TEST_LABEL}, scored before their outcome was known. "
+               f'Lines with a denial risk of {THRESHOLD:.0%} or more are flagged for review.' + filters_note)
+    if LEGACY_HISTORY:
+        st.info(f'History from the first run (2025 charges). It switches to model {MODEL_TAGS[0]} after its retrain '
+                f'(`DENIAL_TAG={MODEL_TAGS[0]} python claims_denials.py`), so both tabs then measure the model in the work queue.')
+    if incoming.empty:
+        st.warning('No incoming lines match the filters.')
+    else:
+        reveal = st.toggle('Reveal what actually happened', value=False,
+                           help=f'Show the real outcome of each line (known now, not on {TEST_START})')
+        queue = incoming[incoming['p'] >= THRESHOLD].copy()
+        k = st.columns(5 if reveal else 4)
+        k[0].metric('Incoming lines', f'{len(incoming):,}')
+        k[1].metric('Flagged for review', f'{len(queue):,}')
+        k[2].metric('Share flagged', f'{len(queue) / len(incoming):.1%}')
+        k[3].metric('Charges at risk (flagged lines)', f"${queue['CHARGES'].sum():,.0f}")
+        if reveal:
+            prec = queue['is_denied'].mean() if len(queue) else float('nan')
+            k[4].metric('Flags that were really denied', f'{prec:.1%}')
+
+        # -------- where the risk is
+        st.subheader(f'Where the risk is: flagged lines by {group_label.lower()}')
+        g = (incoming.assign(grp=incoming[group_col].astype(str), at_risk=incoming['CHARGES'].where(incoming['flag'] == 1, 0),
+                             flag_denied=incoming['flag'] * incoming['is_denied'],
+                             high=(incoming['p'] >= HIGH).astype(int))
+             .groupby('grp').agg(lines=('flag', 'size'), flagged=('flag', 'sum'), high=('high', 'sum'),
+                                 at_risk=('at_risk', 'sum'), denied=('is_denied', 'sum'), flag_denied=('flag_denied', 'sum'))
+             .reset_index())
+        g = g[(g['lines'] >= min_lines) & (g['flagged'] > 0)]
+        if g.empty:
+            st.info('No group has flagged lines with these settings.')
+        else:
+            g['share_flagged'] = g['flagged'] / g['lines']
+            top = g.sort_values('flagged', ascending=False).head(top_n)
+            tips = [alt.Tooltip('grp:N', title=group_label), alt.Tooltip('lines:Q', format=',', title='Incoming lines'),
+                    alt.Tooltip('flagged:Q', format=',', title='Flagged'),
+                    alt.Tooltip('share_flagged:Q', format='.1%', title='Share flagged'),
+                    alt.Tooltip('at_risk:Q', format='$,.0f', title='Charges at risk')]
+            if reveal:
+                tips.append(alt.Tooltip('denied:Q', format=',', title='Actually denied (all lines)'))
+            bars = (alt.Chart(top).mark_bar(color=ORANGE, cornerRadiusEnd=4)
+                    .encode(y=alt.Y('grp:N', sort='-x', title=None), x=alt.X('flagged:Q', title='Flagged lines'),
+                            tooltip=tips)
+                    .properties(height=max(250, 22 * len(top))))
+            labels = bars.mark_text(align='left', dx=4, color=GREY).encode(text=alt.Text('at_risk:Q', format='$,.0f'))
+            if show_chart:
+                st.altair_chart((bars + labels).properties(padding={'left': 5, 'top': 5, 'bottom': 5, 'right': 70}).configure_axis(grid=False, labelLimit=320, labelOverlap=False), use_container_width=True)
+                st.caption(f'Bars: flagged lines. Label: charges at risk. Hover for details. Showing {len(top)} of '
+                           f'{len(g)} groups' + ('; the table below has all of them.' if show_table else '.'))
+            tbl = g.sort_values('flagged', ascending=False)
+            tbl = pd.DataFrame({group_label: tbl['grp'], 'Incoming lines': tbl['lines'], 'Flagged': tbl['flagged'],
+                                'High risk (>= 0.80)': tbl['high'], 'Share flagged': tbl['share_flagged'],
+                                'Charges at risk': tbl['at_risk']})
+            tfmt = {'Incoming lines': '{:,.0f}', 'Flagged': '{:,.0f}', 'High risk (>= 0.80)': '{:,.0f}',
+                    'Share flagged': '{:.1%}', 'Charges at risk': '${:,.0f}'}
+            if reveal:
+                src = g.sort_values('flagged', ascending=False)
+                tbl['Flagged & denied'] = src['flag_denied'].values
+                tbl['Precision'] = (src['flag_denied'] / src['flagged']).values
+                tbl['Denied, not flagged'] = (src['denied'] - src['flag_denied']).values
+                tfmt.update({'Flagged & denied': '{:,.0f}', 'Precision': '{:.1%}', 'Denied, not flagged': '{:,.0f}'})
+            if show_table:
+                st.dataframe(tbl.style.format(tfmt), use_container_width=True, hide_index=True)
+                st.download_button('Download this table (CSV)', tbl.to_csv(index=False).encode(),
+                                   file_name=f'flagged_by_{group_col}.csv', key='dl_flagged_group')
+
+        # -------- what they are likely to be denied for (Stage 2)
+        if HAS_STAGE2 and len(queue):
+            st.subheader('Likely denial reasons in the queue (predicted by the reason model)')
+            rq = (queue.assign(reason=queue['reason_1'].fillna('(not scored)'))
+                  .groupby('reason').agg(flagged=('p', 'size'), at_risk=('CHARGES', 'sum')).reset_index())
+            rq['who_fixes'] = rq['reason'].map(WHO_FIXES).fillna('')
+            tips2 = [alt.Tooltip('reason:N', title='Likely reason'), alt.Tooltip('who_fixes:N', title='Who fixes it'),
+                     alt.Tooltip('flagged:Q', format=',', title='Flagged lines'),
+                     alt.Tooltip('at_risk:Q', format='$,.0f', title='Charges at risk')]
+            if reveal:
+                den_q = queue[queue['is_denied'] == 1]
+                hit = (den_q.assign(reason=den_q['reason_1'])
+                       .groupby('reason').apply(lambda x: (x['reason_1'] == x['actual_reason']).mean())
+                       .rename('right_first').reset_index())
+                rq = rq.merge(hit, on='reason', how='left')
+                tips2.append(alt.Tooltip('right_first:Q', format='.0%', title='Right (denied lines, 1st guess)'))
+            bars2 = (alt.Chart(rq).mark_bar(color=BLUE, cornerRadiusEnd=4)
+                     .encode(y=alt.Y('reason:N', sort='-x', title=None), x=alt.X('flagged:Q', title='Flagged lines'),
+                             tooltip=tips2)
+                     .properties(height=max(200, 26 * len(rq))))
+            labels2 = bars2.mark_text(align='left', dx=4, color=GREY).encode(text=alt.Text('at_risk:Q', format='$,.0f'))
+            if show_chart:
+                st.altair_chart((bars2 + labels2).properties(padding={'left': 5, 'top': 5, 'bottom': 5, 'right': 70}).configure_axis(grid=False, labelLimit=320, labelOverlap=False), use_container_width=True)
+                st.caption('Bars: flagged lines by their most likely denial reason. Label: charges at risk. '
+                           'Hover for the team that usually fixes it.')
+            if show_table:
+                rt = rq.sort_values('flagged', ascending=False)
+                rt = pd.DataFrame({'Likely reason': rt['reason'], 'Who fixes it': rt['who_fixes'],
+                                   'Flagged lines': rt['flagged'], 'Share of queue': rt['flagged'] / rt['flagged'].sum(),
+                                   'Charges at risk': rt['at_risk'],
+                                   **({'Right (denied lines, 1st guess)': rt['right_first']} if reveal else {})})
+                st.dataframe(rt.style.format({'Flagged lines': '{:,.0f}', 'Share of queue': '{:.1%}',
+                                              'Charges at risk': '${:,.0f}', 'Right (denied lines, 1st guess)': '{:.0%}'},
+                                             na_rep='-'),
+                             use_container_width=True, hide_index=True)
+                st.download_button('Download this table (CSV)', rt.to_csv(index=False).encode(),
+                                   file_name='flagged_by_likely_reason.csv', key='dl_reasons')
+            if reveal:
+                den_q = queue[queue['is_denied'] == 1]
+                if len(den_q):
+                    first = (den_q['reason_1'] == den_q['actual_reason']).mean()
+                    st.caption(f"Reality check (the {len(den_q):,} flagged lines that were denied): the first likely reason "
+                               f"was right for {first:.0%}; the real reason was in the top 3 for {den_q['in_top3'].mean():.0%}.")
+
+        # -------- the queue itself
+        st.subheader('Review queue: highest risk first')
+        if queue.empty:
+            st.info('No lines are flagged with these filters.')
+        else:
+            queue = queue.sort_values('p', ascending=False)
+            queue['Risk band'] = (queue['p'] >= HIGH).map({True: 'High', False: 'Medium'})
+            cols = {'CHARGE_ID': 'Charge ID', 'SUBMIT_DATE': 'Posted', 'p': 'Denial risk', 'Risk band': 'Risk band',
+                    'CHARGES': 'Charge $', 'FACILITY_NAME': 'Facility', 'RENDERING_PROVIDER': 'Rendering provider',
+                    'PRI_PAYER_SUBGROUPING': 'Payer', 'CPT_BASE_CODE_ONLY': 'Code', 'likely_reason': 'Likely denial reason (top 3)',
+                    'who_fixes': 'Who fixes it', 'reasons': 'Why it looks risky (model drivers)'}
+            show = queue[[c for c in cols if c in queue.columns]].rename(columns=cols)
+            show['Posted'] = pd.to_datetime(show['Posted']).dt.date
+            if reveal:
+                show['Actually denied?'] = queue['is_denied'].map({1: 'Yes', 0: 'No'}).values
+                if HAS_STAGE2:
+                    show['Actual reason'] = queue['actual_reason'].fillna('-').values
+            n_high = int((queue['p'] >= HIGH).sum())
+            st.caption(f"{len(queue):,} flagged lines: {n_high:,} high risk (≥ {HIGH:.0%}), "
+                       f"{len(queue) - n_high:,} medium ({THRESHOLD:.0%}-{HIGH:.0%}). Showing the top 500; download for all. "
+                       "**Likely denial reason**: predicted by the reason model (11 root causes, learned from past denials), top 3 with "
+                       "probabilities. **Why it looks risky**: the line details that raised the risk score most (SHAP).")
+            st.dataframe(show.head(500), use_container_width=True, hide_index=True,
+                         column_config={'Denial risk': st.column_config.ProgressColumn(
+                                            'Denial risk', format='%.2f', min_value=0.0, max_value=1.0),
+                                        'Charge $': st.column_config.NumberColumn(format='$%.0f'),
+                                        'Likely denial reason (top 3)': st.column_config.TextColumn(width='large'),
+                                        'Why it looks risky (model drivers)': st.column_config.TextColumn(width='large')})
+            st.download_button('Download the review queue (CSV)', show.to_csv(index=False).encode(),
+                               file_name='review_queue.csv')
+            if reveal:
+                missed = incoming[(incoming['flag'] == 0) & (incoming['is_denied'] == 1)]
+                st.caption(f"Reality check: of the {len(queue):,} flagged lines, {int(queue['is_denied'].sum()):,} were denied. "
+                           f"{len(missed):,} other lines were denied without being flagged "
+                           f"(${missed['CHARGES'].sum():,.0f}); the 0.60 threshold favours precision over catching every denial.")
+
+# ================================================================ TAB 2: model performance (history)
+with tab_h:
+    view = entity[entity['split'].isin(part)]
+    st.caption(f'How good the risk model is: lines from months it was not trained on ({PERIOD_LABELS["valid"]}, '
+               f'{PERIOD_LABELS["test"]}), with their real outcomes. Flag threshold {THRESHOLD:.2f}.' + filters_note)
+    if view.empty:
+        st.warning('No lines match the filters.')
+    else:
+        k = summarise(view)
+        c = st.columns(6)
+        c[0].metric('Lines', f"{int(k['lines']):,}")
+        c[1].metric('Denied', f"{int(k['denied']):,}")
+        c[2].metric('Denial rate', f"{k['denial_rate']:.1%}")
+        c[3].metric('Flagged by the model', f"{int(k['flagged']):,}")
+        c[4].metric('Precision', f"{k['precision']:.1%}", help='Of the flagged lines, the share that was really denied')
+        c[5].metric('Recall', f"{k['recall']:.1%}", help='Of the denied lines, the share the model flagged')
+
+        # -------- breakdown by the chosen grouping
+        st.subheader(f'Denials by {group_label.lower()}')
+        by = view.groupby(view[group_col].astype(str)).apply(summarise).reset_index().rename(columns={group_col: 'group'})
+        by = by[by['lines'] >= min_lines]
+        if by.empty:
+            st.info(f'No {group_label.lower()} has at least {min_lines} lines. Lower the minimum in the sidebar.')
+        else:
+            order_col = 'denied' if sort_by == 'Denied lines' else 'denial_rate'
+            by = by.sort_values(order_col, ascending=False)
+            top = by.head(top_n)
+            x_field, x_title = ('denied:Q', 'Denied lines') if order_col == 'denied' else ('denial_rate:Q', 'Denial rate')
+            bars = (alt.Chart(top)
+                    .mark_bar(color=BLUE, cornerRadiusEnd=4)
+                    .encode(y=alt.Y('group:N', sort='-x', title=None),
+                            x=alt.X(x_field, title=x_title,
+                                    axis=alt.Axis(format='.0%') if order_col == 'denial_rate' else alt.Axis()),
+                            tooltip=[alt.Tooltip('group:N', title=group_label), alt.Tooltip('lines:Q', format=','),
+                                     alt.Tooltip('denied:Q', format=','),
+                                     alt.Tooltip('denial_rate:Q', format='.1%', title='Denial rate'),
+                                     alt.Tooltip('flagged:Q', format=','), alt.Tooltip('precision:Q', format='.1%'),
+                                     alt.Tooltip('recall:Q', format='.1%'),
+                                     alt.Tooltip('denied_charges:Q', format='$,.0f')])
+                    .properties(height=max(250, 22 * len(top))))
+            label_field = 'denial_rate:Q' if order_col == 'denied' else 'denied:Q'
+            label_fmt = '.0%' if order_col == 'denied' else ','
+            labels = bars.mark_text(align='left', dx=4, color=GREY).encode(text=alt.Text(label_field, format=label_fmt))
+            if show_chart:
+                st.altair_chart((bars + labels).properties(padding={'left': 5, 'top': 5, 'bottom': 5, 'right': 70}).configure_axis(grid=False, labelLimit=320, labelOverlap=False), use_container_width=True)
+                st.caption(f"Bars: {x_title.lower()}. Label: {'denial rate' if order_col == 'denied' else 'denied lines'}. "
+                           f"Hover a bar for flags, precision, recall and denied charges. "
+                           f"Showing {len(top)} of {len(by)} groups.")
+            if show_table:
+                st.dataframe(by.rename(columns={'group': group_label, **NICE}).style.format(NICE_FMT),
+                             use_container_width=True, hide_index=True)
+                st.download_button('Download this table (CSV)', by.rename(columns={'group': group_label, **NICE}).to_csv(index=False).encode(),
+                                   file_name=f'denials_by_{group_col}.csv', key='dl_history_group')
+
+        # -------- denials by month
+        st.subheader('Denials by month: actual vs flagged')
+        by_month = view.groupby('month').apply(summarise).reset_index()
+        long = by_month.melt(id_vars='month', value_vars=['denied', 'flagged'], var_name='series', value_name='lines_count')
+        long['series'] = long['series'].map({'denied': 'Actually denied', 'flagged': 'Flagged by the model'})
+        lines = (alt.Chart(long)
+                 .mark_line(point=alt.OverlayMarkDef(size=60), strokeWidth=2)
+                 .encode(x=alt.X('month:N', title='Posting month'),
+                         y=alt.Y('lines_count:Q', title='Lines'),
+                         color=alt.Color('series:N', title=None,
+                                         scale=alt.Scale(domain=['Actually denied', 'Flagged by the model'],
+                                                         range=[BLUE, ORANGE]),
+                                         legend=alt.Legend(orient='top')),
+                         tooltip=[alt.Tooltip('month:N'), alt.Tooltip('series:N', title=' '),
+                                  alt.Tooltip('lines_count:Q', format=',', title='Lines')])
+                 .properties(height=320))
+        if show_chart:
+            st.altair_chart(lines.configure_axis(gridColor='#eeeeee'), use_container_width=True)
+        if show_table:
+            st.dataframe(by_month.rename(columns={'month': 'Posting month', **NICE}).style.format(NICE_FMT),
+                         use_container_width=True, hide_index=True)

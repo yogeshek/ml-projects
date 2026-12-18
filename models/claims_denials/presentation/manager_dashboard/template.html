@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claim line denial risk</title>
+<style>
+  :root { --ink:#191919; --ink2:#666; --line:#e3e3e3; --bg:#fff; --side:#f0f2f6; --accent:#ff4b4b; --teal:#0B3C49;
+          --s1:#257de0; --s2:#f47230; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Source Sans Pro", "Segoe UI", Calibri, Arial, sans-serif; color:var(--ink); background:var(--bg); font-size:15px; }
+  .app { display:grid; grid-template-columns:300px 1fr; min-height:100vh; }
+  aside { background:var(--side); padding:22px 20px 30px; position:sticky; top:0; height:100vh; overflow:auto; }
+  aside h2 { font-size:17px; margin:6px 0 12px; }
+  aside h2:not(:first-child) { margin-top:26px; }
+  .ctl { margin-bottom:14px; font-size:13.5px; }
+  .ctl > label, .ctl > .lab { display:block; margin-bottom:5px; color:var(--ink); }
+  .ctl select, .ctl input[type=number] { width:100%; font:inherit; font-size:14px; padding:6px 8px; border:1px solid #d5d7dd; border-radius:6px; background:#fff; }
+  .ctl input[type=range] { width:100%; accent-color:var(--accent); }
+  .ctl .val { float:right; color:var(--accent); font-weight:600; }
+  .radio { display:flex; flex-wrap:wrap; gap:4px 14px; }
+  .radio label { display:flex; align-items:center; gap:5px; cursor:pointer; }
+  .radio input { accent-color:var(--accent); margin:0; }
+  .seg { display:flex; border:1px solid #d5d7dd; border-radius:6px; overflow:hidden; background:#fff; }
+  .seg button { flex:1; font:inherit; font-size:14px; border:0; background:#fff; padding:6px 8px; cursor:pointer; border-right:1px solid #d5d7dd; }
+  .seg button:last-child { border-right:0; }
+  .seg button.on { background:var(--teal); color:#fff; }
+  .btn { font:inherit; font-size:14px; border:1px solid #d5d7dd; background:#fff; border-radius:6px; padding:6px 14px; cursor:pointer; }
+  .btn:hover { border-color:var(--accent); color:var(--accent); }
+  .hint { font-size:12px; color:var(--ink2); margin-top:4px; }
+  main { padding:26px 40px 50px; max-width:1250px; width:100%; }
+  h1 { font-size:32px; margin:0 0 4px; }
+  .sub { color:var(--ink2); font-size:13.5px; margin:0 0 16px; }
+  .tabs { display:flex; gap:26px; border-bottom:1px solid var(--line); margin:10px 0 16px; }
+  .tabs button { font:inherit; font-size:15px; background:none; border:0; border-bottom:3px solid transparent; padding:8px 0; cursor:pointer; color:var(--ink); }
+  .tabs button.on { border-bottom-color:var(--accent); color:var(--accent); }
+  .tab { display:none; } .tab.on { display:block; }
+  .cap { color:var(--ink2); font-size:14px; margin:0 0 14px; line-height:1.45; }
+  .cap b { color:var(--ink); }
+  .filters { color:var(--ink); }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:14px; margin:6px 0 20px; }
+  .tile .k { font-size:13.5px; color:var(--ink); }
+  .tile .v { font-size:34px; margin-top:2px; font-variant-numeric:tabular-nums; }
+  h3 { font-size:22px; margin:26px 0 8px; font-weight:600; }
+  svg text { font-family:"Source Sans Pro", "Segoe UI", Calibri, Arial, sans-serif; }
+  .empty, .info { background:#e8f1fb; color:#0b4c8c; border-radius:8px; padding:12px 16px; font-size:14px; margin:6px 0; }
+  .warn { background:#fff6dd; color:#7a5a00; border-radius:8px; padding:12px 16px; font-size:14px; margin:6px 0; }
+  .note { font-size:13px; color:var(--ink2); margin:6px 0 8px; }
+  table { border-collapse:collapse; width:100%; font-size:13.5px; font-variant-numeric:tabular-nums; }
+  th, td { border-bottom:1px solid var(--line); padding:5px 9px; text-align:right; white-space:nowrap; }
+  th:first-child, td:first-child { text-align:left; white-space:normal; }
+  th { color:var(--ink2); font-weight:600; background:#fafafa; position:sticky; top:0; }
+  .tblwrap { max-height:380px; overflow:auto; border:1px solid var(--line); border-radius:6px; margin-top:8px; }
+  .dl { margin:8px 0 4px; font-size:13.5px; }
+  .legend { display:flex; gap:18px; font-size:13.5px; margin:2px 0 6px; }
+  .legend i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:6px; vertical-align:-1px; }
+  .toggle { display:inline-flex; align-items:center; gap:10px; cursor:pointer; font-size:14.5px; margin:2px 0 14px; user-select:none; }
+  .toggle input { display:none; }
+  .toggle .sw { width:36px; height:20px; border-radius:10px; background:#c9ccd3; position:relative; transition:.15s; }
+  .toggle .sw::after { content:''; position:absolute; left:2px; top:2px; width:16px; height:16px; border-radius:50%; background:#fff; transition:.15s; }
+  .toggle input:checked + .sw { background:var(--accent); }
+  .toggle input:checked + .sw::after { left:18px; }
+  #tip { position:fixed; pointer-events:none; background:#fff; border:1px solid #d5d5d5; border-radius:6px; padding:7px 10px;
+         font-size:13px; box-shadow:0 4px 14px rgba(0,0,0,.12); display:none; z-index:20; max-width:340px; line-height:1.4; }
+  footer { color:var(--ink2); font-size:12.5px; margin-top:40px; border-top:1px solid var(--line); padding-top:12px; line-height:1.55; }
+  footer b { color:var(--ink); }
+  @media (max-width:900px) { .app { grid-template-columns:1fr; } aside { position:static; height:auto; } main { padding:20px; } }
+</style>
+</head>
+<body>
+<div class="app">
+<aside>
+  <h2>1. Filter the lines</h2>
+  <div class="ctl"><span class="lab">Line of business</span>
+    <div class="seg" id="lob"><button data-v="All" class="on">All</button><button data-v="ECM">ECM</button><button data-v="Non-ECM">Non-ECM</button></div>
+    <div class="hint">ECM = facilities with ECM or Street Medicine in the name.</div></div>
+  <div class="ctl"><label for="f_fac">Facility</label><select id="f_fac"></select></div>
+  <div class="ctl"><label for="f_pay">Payer (subgrouping)</label><select id="f_pay"></select></div>
+  <div class="ctl"><label for="f_prov">Rendering provider</label><select id="f_prov"></select></div>
+  <div class="ctl"><label for="f_per">Period (history tab only)</label>
+    <select id="f_per"><option value="All">Validation and test (Jul-Nov 2026)</option><option value="valid">Validation (Jul-Aug 2026)</option><option value="test">Test (Sep-Nov 2026)</option></select></div>
+
+  <h2>2. Break down by</h2>
+  <div class="ctl"><label for="g_by">Group the results by</label><select id="g_by"></select></div>
+  <div class="ctl"><label for="g_top">Groups to show in the chart <span class="val" id="g_top_v">15</span></label><input type="range" id="g_top" min="5" max="40" value="15"></div>
+  <div class="ctl"><span class="lab">Order the history chart by</span>
+    <div class="radio" id="g_sort"><label><input type="radio" name="sort" value="denied" checked>Denied lines</label><label><input type="radio" name="sort" value="rate">Denial rate</label></div></div>
+  <div class="ctl"><label for="g_min">Hide groups with fewer lines than</label><input type="number" id="g_min" min="0" step="10" value="20"></div>
+  <div class="ctl"><span class="lab">Show</span>
+    <div class="radio" id="g_out"><label><input type="radio" name="out" value="both" checked>Chart and table</label><label><input type="radio" name="out" value="chart">Chart only</label><label><input type="radio" name="out" value="table">Table only</label></div></div>
+  <button class="btn" id="reset">Reset all</button>
+</aside>
+
+<main>
+  <h1>Claim line denial risk</h1>
+  <p class="sub" id="meta"></p>
+  <div class="tabs" id="tabs">
+    <button data-t="t1" class="on">Work queue (unbilled charges)</button>
+    <button data-t="t2">Work queue (replay of the test months)</button>
+    <button data-t="t3">Model performance (history)</button>
+  </div>
+
+  <!-- ===================================================== TAB 1 -->
+  <div class="tab on" id="t1">
+    <p class="cap" id="q_cap"></p>
+    <div class="tiles" id="q_tiles"></div>
+    <div id="q_fallback"></div>
+    <h3 id="q_h"></h3>
+    <div id="q_chart"></div><p class="note" id="q_note"></p>
+    <div id="q_table"></div>
+    <h3>Likely denial reasons in the queue (predicted by the reason model)</h3>
+    <div id="qr_chart"></div><p class="note" id="qr_note"></p>
+    <div id="qr_table"></div>
+    <h3>Review queue: highest risk first</h3>
+    <div class="info">The line-by-line review queue (charge IDs, codes, likely reasons, model drivers and CMS NCCI notes) stays on the internal dashboard: single claim lines are not shared in this file.</div>
+  </div>
+
+  <!-- ===================================================== TAB 2 -->
+  <div class="tab" id="t2">
+    <p class="cap" id="r_cap"></p>
+    <label class="toggle"><input type="checkbox" id="reveal"><span class="sw"></span>Reveal what actually happened</label>
+    <div class="tiles" id="r_tiles"></div>
+    <h3 id="r_h"></h3>
+    <div id="r_chart"></div><p class="note" id="r_note"></p>
+    <div id="r_table"></div>
+    <h3>Likely denial reasons in the queue (predicted by the reason model)</h3>
+    <div id="rr_chart"></div><p class="note" id="rr_note"></p>
+    <div id="rr_table"></div>
+    <p class="note" id="rr_check"></p>
+    <h3>Review queue: highest risk first</h3>
+    <div class="info">The line-by-line review queue stays on the internal dashboard: single claim lines are not shared in this file.</div>
+    <p class="note" id="r_check"></p>
+  </div>
+
+  <!-- ===================================================== TAB 3 -->
+  <div class="tab" id="t3">
+    <p class="cap" id="h_cap"></p>
+    <div class="tiles" id="h_tiles"></div>
+    <h3 id="h_h"></h3>
+    <div id="h_chart"></div><p class="note" id="h_note"></p>
+    <div id="h_table"></div>
+    <h3>Denials by month: actual vs flagged</h3>
+    <div id="hm_wrap">
+      <div class="legend"><span><i style="background:var(--s1)"></i>Actually denied</span><span><i style="background:var(--s2)"></i>Flagged by the model</span></div>
+      <div id="hm_chart"></div>
+    </div>
+    <div id="hm_table"></div>
+    <p class="note">Recent months look better than they are: some denials arrive late and are not in the data yet.</p>
+  </div>
+
+  <footer>
+    <b>Definitions.</b> <b>Flagged</b>: denial risk 0.60 or more. <b>High risk</b>: 0.80 or more. <b>Charges at risk</b>: billed charges of the flagged lines (a list price, not money received).
+    <b>Precision</b>: flagged lines that were really denied ÷ flagged lines. <b>Recall</b>: flagged lines that were really denied ÷ all denied lines.
+    <b>Average risk</b>: the mean denial risk of the group's lines. <b>Likely denial reason</b>: the reason model's first guess (11 root causes).<br>
+    <b>Privacy.</b> This file holds grouped totals only: no charge, claim or encounter IDs, no single lines, no patient details. Rendering provider names are staff. Internal use only.
+    Not included from the internal dashboard: the line-by-line review queue and the question box.
+  </footer>
+</main>
+</div>
+<div id="tip"></div>
+
+<script>
+const DATA = /*__DATA__*/null;
+const C = { s1:'#257de0', s2:'#f47230', grid:'#ececec', ink:'#191919', ink2:'#666' };
+const fmtI = v => Math.round(v).toLocaleString('en-US');
+const fmtD = v => '$' + Math.round(v).toLocaleString('en-US');
+const fmtP = (v, d = 1) => isFinite(v) ? (v * 100).toFixed(d) + '%' : '-';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const $ = id => document.getElementById(id);
+const S = { lob:'All', fac:'All', pay:'All', prov:'All', per:'All', by:'Facility', top:15, sort:'denied', min:20, out:'both', reveal:false };
+
+// ------------------------------------------------------------ cube helpers
+function codeOf(cube, dim, val) { const d = cube.dims[dim]; return d ? d.v.indexOf(val) : -2; }
+function rows(cube, extra = {}) {
+  const conds = [];
+  const want = { lob:S.lob, FACILITY_NAME:S.fac, PRI_PAYER_SUBGROUPING:S.pay, RENDERING_PROVIDER:S.prov, ...extra };
+  for (const [dim, val] of Object.entries(want)) {
+    if (val === 'All' || !cube.dims[dim]) continue;
+    conds.push([cube.dims[dim].i, codeOf(cube, dim, val)]);
+  }
+  const out = [];
+  for (let r = 0; r < cube.n; r++) { let ok = true; for (const [ix, c] of conds) if (ix[r] !== c) { ok = false; break; } if (ok) out.push(r); }
+  return out;
+}
+function sum(cube, idx, keys) { const o = {}; keys.forEach(k => o[k] = 0); for (const r of idx) keys.forEach(k => o[k] += cube.m[k][r]); return o; }
+function groupBy(cube, idx, dim, keys) {
+  const d = cube.dims[dim], g = new Map();
+  for (const r of idx) { const lab = d.v[d.i[r]]; let o = g.get(lab); if (!o) { o = { label:lab }; keys.forEach(k => o[k] = 0); g.set(lab, o); } keys.forEach(k => o[k] += cube.m[k][r]); }
+  return [...g.values()];
+}
+
+// ------------------------------------------------------------ tooltip
+const tip = $('tip');
+function showTip(e, html) { tip.innerHTML = html; tip.style.display = 'block'; const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 10); tip.style.left = x + 'px'; tip.style.top = (e.clientY + 14) + 'px'; }
+function hideTip() { tip.style.display = 'none'; }
+function svgEl(tag, attrs, parent) { const el = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs) el.setAttribute(k, attrs[k]); if (parent) parent.appendChild(el); return el; }
+
+// ------------------------------------------------------------ charts
+function hbar(host, data, opt) {          // data: [{label, value, color?, tip, text}]
+  host.innerHTML = '';
+  if (!data.length) { host.innerHTML = '<div class="empty">No lines match these filters.</div>'; return; }
+  const W = Math.max(host.clientWidth, 360), lw = opt.labelW || 210, rh = 22, gap = 6, rw = 90;
+  const H = data.length * (rh + gap) + 6, max = Math.max(...data.map(d => d.value), 1e-9);
+  const svg = svgEl('svg', { width:W, height:H, role:'img', 'aria-label':opt.title || 'bar chart' }, host);
+  data.forEach((d, i) => {
+    const y = i * (rh + gap) + 3, w = Math.max((W - lw - rw) * d.value / max, d.value > 0 ? 2 : 0);
+    const lab = svgEl('text', { x:lw - 8, y:y + rh / 2 + 4, 'text-anchor':'end', 'font-size':12.5, fill:C.ink }, svg);
+    lab.textContent = d.label.length > 34 ? d.label.slice(0, 33) + '…' : d.label;
+    const r = svgEl('rect', { x:lw, y, width:w, height:rh, rx:4, fill:d.color || opt.color || C.s1 }, svg);
+    const t = svgEl('text', { x:lw + w + 6, y:y + rh / 2 + 4, 'font-size':12, fill:C.ink2 }, svg); t.textContent = d.text;
+    const hit = svgEl('rect', { x:0, y:y - gap / 2, width:W, height:rh + gap, fill:'transparent' }, svg);
+    hit.addEventListener('mousemove', e => { r.setAttribute('opacity', .8); showTip(e, d.tip); });
+    hit.addEventListener('mouseleave', () => { r.setAttribute('opacity', 1); hideTip(); });
+  });
+}
+
+function niceStep(max, n = 4) { const raw = max / n, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; }
+function lineChart(host, xs, series, opt) {   // series: [{name, color, ys, fmt}]
+  host.innerHTML = '';
+  if (!(opt.xnum ? series[0].xs.length : xs.length)) { host.innerHTML = '<div class="empty">No lines match these filters.</div>'; return; }
+  const W = Math.max(host.clientWidth, 360), H = opt.height || 260, m = { l:56, r:opt.r || 34, t:12, b:34 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const ystep = opt.ymax ? 25 : niceStep(Math.max(1, ...series.flatMap(s => s.ys)) * 1.05);
+  const ymax = opt.ymax || ystep * Math.ceil(Math.max(1, ...series.flatMap(s => s.ys)) * 1.05 / ystep);
+  const xp = opt.xnum ? (v => m.l + iw * v / opt.xmax) : (i => m.l + (xs.length === 1 ? iw / 2 : iw * i / (xs.length - 1)));
+  const yp = v => m.t + ih - ih * v / ymax;
+  const svg = svgEl('svg', { width:W, height:H, role:'img', 'aria-label':opt.title || 'line chart' }, host);
+  for (let v = 0; v <= ymax + 1e-9; v += ystep) {
+    const y = yp(v);
+    svgEl('line', { x1:m.l, x2:W - m.r, y1:y, y2:y, stroke:C.grid }, svg);
+    const t = svgEl('text', { x:m.l - 8, y:y + 4, 'text-anchor':'end', 'font-size':11.5, fill:C.ink2 }, svg); t.textContent = opt.yfmt(v);
+  }
+  const xstep = opt.xnum ? niceStep(opt.xmax, 5) : 1;
+  const xticks = opt.xnum ? Array.from({ length:Math.floor(opt.xmax / xstep) + 1 }, (_, i) => i * xstep) : xs.map((_, i) => i);
+  xticks.forEach(v => { const t = svgEl('text', { x:xp(v), y:H - 12, 'text-anchor':'middle', 'font-size':11.5, fill:C.ink2 }, svg); t.textContent = opt.xnum ? fmtI(v) : xs[v]; });
+  if (opt.xlabel) { const t = svgEl('text', { x:m.l + iw / 2, y:H - 0, 'text-anchor':'middle', 'font-size':11.5, fill:C.ink2 }, svg); t.textContent = opt.xlabel; }
+  (opt.marks || []).forEach(mk => {
+    svgEl('line', { x1:xp(mk.x), x2:xp(mk.x), y1:m.t, y2:m.t + ih, stroke:'#9a9a9a', 'stroke-dasharray':'3 3' }, svg);
+    const t = svgEl('text', { x:xp(mk.x) + 4, y:m.t + 12, 'font-size':11.5, fill:C.ink2 }, svg); t.textContent = mk.label;
+  });
+  series.forEach(s => {
+    const xv = opt.xnum ? s.xs : s.ys.map((_, i) => i);
+    svgEl('path', { d:s.ys.map((v, i) => (i ? 'L' : 'M') + xp(xv[i]).toFixed(1) + ' ' + yp(v).toFixed(1)).join(' '), fill:'none', stroke:s.color, 'stroke-width':2 }, svg);
+    if (!opt.xnum) s.ys.forEach((v, i) => svgEl('circle', { cx:xp(i), cy:yp(v), r:4.5, fill:s.color, stroke:'#fff', 'stroke-width':2 }, svg));
+  });
+  // hover: crosshair + tooltip at the nearest x
+  const cross = svgEl('line', { y1:m.t, y2:m.t + ih, stroke:'#bbb', visibility:'hidden' }, svg);
+  const hit = svgEl('rect', { x:m.l, y:m.t, width:iw, height:ih, fill:'transparent' }, svg);
+  hit.addEventListener('mousemove', e => {
+    const bx = svg.getBoundingClientRect(), px = e.clientX - bx.left;
+    let best = 0, bd = 1e9; const xv = opt.xnum ? series[0].xs : xs.map((_, i) => i);
+    xv.forEach((v, i) => { const dd = Math.abs(xp(v) - px); if (dd < bd) { bd = dd; best = i; } });
+    cross.setAttribute('x1', xp(xv[best])); cross.setAttribute('x2', xp(xv[best])); cross.setAttribute('visibility', 'visible');
+    showTip(e, opt.tip(best));
+  });
+  hit.addEventListener('mouseleave', () => { cross.setAttribute('visibility', 'hidden'); hideTip(); });
+}
+
+function table(host, cols, data) {       // cols: [{k, h, f}]
+  host.innerHTML = data.length ? '<table><thead><tr>' + cols.map(c => `<th>${esc(c.h)}</th>`).join('') + '</tr></thead><tbody>' +
+    data.map(r => '<tr>' + cols.map(c => `<td>${esc(c.f ? c.f(r[c.k], r) : r[c.k])}</td>`).join('') + '</tr>').join('') + '</tbody></table>'
+    : '<div class="empty" style="padding:10px">No lines match these filters.</div>';
+}
+function tiles(host, list) {
+  host.innerHTML = list.map(t => `<div class="tile${t.hi ? ' hi' : ''}"><div class="k">${esc(t.k)}</div><div class="v">${esc(t.v)}</div>${t.s ? `<div class="s">${esc(t.s)}</div>` : ''}</div>`).join('');
+}
+
+
+
+// ------------------------------------------------------------ shared bits
+const M = DATA.meta, WHO = M.who_fixes;
+const showChart = () => S.out !== 'table', showTable = () => S.out !== 'chart';
+function filtersNote() {
+  const a = [['Line of business', S.lob], ['Facility', S.fac], ['Payer', S.pay], ['Rendering provider', S.prov]].filter(([, v]) => v !== 'All').map(([k, v]) => `${k}: ${v}`);
+  return a.length ? ` <span class="filters"><b>Filters:</b> ${esc(a.join(' · '))}</span>` : '';
+}
+function toCSV(cols, data) {
+  const q = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  return [cols.map(c => q(c.h)).join(',')].concat(data.map(r => cols.map(c => q(c.raw ? c.raw(r[c.k], r) : r[c.k])).join(','))).join('\n');
+}
+function tableBlock(host, cols, data, file) {      // table + CSV download, like the dashboard
+  if (!showTable()) { host.innerHTML = ''; return; }
+  const w = document.createElement('div'); w.className = 'tblwrap'; host.innerHTML = ''; host.appendChild(w); table(w, cols, data);
+  const b = document.createElement('button'); b.className = 'btn dl'; b.textContent = 'Download this table (CSV)';
+  b.onclick = () => { const url = URL.createObjectURL(new Blob([toCSV(cols, data)], { type:'text/csv' })); const a = document.createElement('a'); a.href = url; a.download = file; a.click(); URL.revokeObjectURL(url); };
+  host.appendChild(b);
+}
+function chartBlock(host, noteEl, data, opt, note) {
+  if (!showChart()) { host.innerHTML = ''; noteEl.textContent = ''; return; }
+  hbar(host, data, opt); noteEl.textContent = data.length ? note : '';
+}
+const empty = (host, msg) => { host.innerHTML = `<div class="info">${esc(msg)}</div>`; };
+const raw$ = v => Math.round(v * 100) / 100, rawP = v => isFinite(v) ? Math.round(v * 10000) / 10000 : '';
+
+// ------------------------------------------------------------ TAB 1: unbilled work queue
+function renderT1() {
+  $('q_cap').innerHTML = `<b>Charge lines posted from December 2026 that are not billed yet</b>, scored on ${esc(M.queue_scored)} by model ${esc(M.model)} (learned from charges posted ${esc(M.train)}). This is a real forecast: no payer answer yet. Once a line is billed it leaves the queue. Lines with a denial risk of 60% or more are flagged for review.` + filtersNote();
+  let byLab = S.by, cube = DATA.Q[byLab];
+  $('q_fallback').innerHTML = '';
+  if (!cube) { $('q_fallback').innerHTML = `<p class="note">"${esc(byLab)}" is not available for the December lines; grouped by facility instead.</p>`; byLab = 'Facility'; cube = DATA.Q[byLab]; }
+  const keys = ['lines', 'flagged', 'high', 'at_risk', 'sum_p'], idx = rows(cube), k = sum(cube, idx, keys);
+  const ids = ['q_h', 'q_chart', 'q_note', 'q_table', 'qr_chart', 'qr_note', 'qr_table'];
+  if (!k.lines) { $('q_tiles').innerHTML = '<div class="warn" style="grid-column:1/-1">No December lines match the filters.</div>'; ids.forEach(i => $(i).innerHTML = ''); return; }
+  tiles($('q_tiles'), [{ k:'Lines scored', v:fmtI(k.lines) }, { k:'Flagged for review', v:fmtI(k.flagged) }, { k:'High risk (>= 0.80)', v:fmtI(k.high) }, { k:'Charges at risk (flagged lines)', v:fmtD(k.at_risk) }]);
+  $('q_h').textContent = `Where the risk is: flagged lines by ${byLab.toLowerCase()}`;
+  const col = cube.dims[GCOL[byLab]] ? GCOL[byLab] : null;
+  let g = groupBy(cube, idx, col, keys).filter(r => r.lines >= S.min && r.flagged > 0);
+  g.forEach(r => { r.share = r.flagged / r.lines; r.avg = r.sum_p / r.lines; });
+  g.sort((a, b) => b.flagged - a.flagged);
+  if (!g.length) { empty($('q_chart'), 'No group has flagged lines with these settings (try a lower "Hide groups with fewer lines than").'); ['q_note', 'q_table'].forEach(i => $(i).innerHTML = ''); }
+  else {
+    const top = g.slice(0, S.top);
+    chartBlock($('q_chart'), $('q_note'), top.map(r => ({ label:r.label, value:r.flagged, color:C.s2, text:fmtD(r.at_risk),
+      tip:`<b>${esc(r.label)}</b><br>Lines scored ${fmtI(r.lines)}<br>Flagged ${fmtI(r.flagged)}<br>Share flagged ${fmtP(r.share)}<br>Charges at risk ${fmtD(r.at_risk)}` })), { labelW:250 },
+      `Bars: flagged lines. Label: charges at risk. Showing ${top.length} of ${g.length} groups.`);
+    tableBlock($('q_table'), [{ k:'label', h:byLab }, { k:'lines', h:'Lines scored', f:fmtI }, { k:'flagged', h:'Flagged', f:fmtI }, { k:'high', h:'High risk (>= 0.80)', f:fmtI },
+      { k:'share', h:'Share flagged', f:v => fmtP(v), raw:rawP }, { k:'avg', h:'Average risk', f:v => v.toFixed(2), raw:v => v.toFixed(4) }, { k:'at_risk', h:'Charges at risk', f:fmtD, raw:raw$ }], g, `dec2026_flagged_by_${byLab.replace(/\W+/g, '_').toLowerCase()}.csv`);
+  }
+  // likely reasons
+  const QR = DATA.QR, ri = rows(QR);
+  const rd = groupBy(QR, ri, 'reason_1', ['flagged', 'at_risk']).sort((a, b) => b.flagged - a.flagged), tot = rd.reduce((s, r) => s + r.flagged, 0);
+  rd.forEach(r => { r.who = WHO[r.label] || ''; r.share = r.flagged / tot; });
+  if (!rd.length) { empty($('qr_chart'), 'No lines are flagged with these filters.'); ['qr_note', 'qr_table'].forEach(i => $(i).innerHTML = ''); return; }
+  chartBlock($('qr_chart'), $('qr_note'), rd.map(r => ({ label:r.label, value:r.flagged, color:C.s1, text:fmtD(r.at_risk),
+    tip:`<b>${esc(r.label)}</b><br>Who fixes it: ${esc(r.who)}<br>Flagged lines ${fmtI(r.flagged)}<br>Charges at risk ${fmtD(r.at_risk)}` })), { labelW:250 },
+    'Bars: flagged lines by their most likely denial reason. Label: charges at risk. Hover for the team that usually fixes it.');
+  tableBlock($('qr_table'), [{ k:'label', h:'Likely reason' }, { k:'who', h:'Who fixes it' }, { k:'flagged', h:'Flagged lines', f:fmtI },
+    { k:'share', h:'Share of queue', f:v => fmtP(v), raw:rawP }, { k:'at_risk', h:'Charges at risk', f:fmtD, raw:raw$ }], rd, 'dec2026_flagged_by_likely_reason.csv');
+}
+
+// ------------------------------------------------------------ TAB 2: replay of the test months
+function renderT2() {
+  $('r_cap').innerHTML = `<b>Pretend today is ${esc(M.test_start)}.</b> The model learned from ${esc(M.train)} (tuned on ${esc(M.valid)}) and has never seen these lines. Below are the charge lines of ${esc(M.test)}, scored before their outcome was known. Lines with a denial risk of 60% or more are flagged for review.` + filtersNote();
+  const cube = DATA.R[S.by], col = GCOL[S.by], keys = ['lines', 'flagged', 'high', 'at_risk', 'fd', 'denied', 'missed', 'missed_ch'];
+  const idx = rows(cube), k = sum(cube, idx, keys), rv = S.reveal;
+  const ids = ['r_h', 'r_chart', 'r_note', 'r_table', 'rr_chart', 'rr_note', 'rr_table', 'rr_check', 'r_check'];
+  if (!k.lines) { $('r_tiles').innerHTML = '<div class="warn" style="grid-column:1/-1">No incoming lines match the filters.</div>'; ids.forEach(i => $(i).innerHTML = ''); return; }
+  tiles($('r_tiles'), [{ k:'Incoming lines', v:fmtI(k.lines) }, { k:'Flagged for review', v:fmtI(k.flagged) }, { k:'Share flagged', v:fmtP(k.flagged / k.lines) },
+    { k:'Charges at risk (flagged lines)', v:fmtD(k.at_risk) }, ...(rv ? [{ k:'Flags that were really denied', v:fmtP(k.fd / k.flagged) }] : [])]);
+  $('r_h').textContent = `Where the risk is: flagged lines by ${S.by.toLowerCase()}`;
+  let g = groupBy(cube, idx, col, keys).filter(r => r.lines >= S.min && r.flagged > 0);
+  g.forEach(r => { r.share = r.flagged / r.lines; r.prec = r.fd / r.flagged; r.dnf = r.denied - r.fd; });
+  g.sort((a, b) => b.flagged - a.flagged);
+  if (!g.length) { empty($('r_chart'), 'No group has flagged lines with these settings.'); ['r_note', 'r_table'].forEach(i => $(i).innerHTML = ''); }
+  else {
+    const top = g.slice(0, S.top);
+    chartBlock($('r_chart'), $('r_note'), top.map(r => ({ label:r.label, value:r.flagged, color:C.s2, text:fmtD(r.at_risk),
+      tip:`<b>${esc(r.label)}</b><br>Incoming lines ${fmtI(r.lines)}<br>Flagged ${fmtI(r.flagged)}<br>Share flagged ${fmtP(r.share)}<br>Charges at risk ${fmtD(r.at_risk)}` + (rv ? `<br>Actually denied (all lines) ${fmtI(r.denied)}` : '') })), { labelW:250 },
+      `Bars: flagged lines. Label: charges at risk. Hover for details. Showing ${top.length} of ${g.length} groups` + (showTable() ? '; the table below has all of them.' : '.'));
+    tableBlock($('r_table'), [{ k:'label', h:S.by }, { k:'lines', h:'Incoming lines', f:fmtI }, { k:'flagged', h:'Flagged', f:fmtI }, { k:'high', h:'High risk (>= 0.80)', f:fmtI },
+      { k:'share', h:'Share flagged', f:v => fmtP(v), raw:rawP }, { k:'at_risk', h:'Charges at risk', f:fmtD, raw:raw$ },
+      ...(rv ? [{ k:'fd', h:'Flagged & denied', f:fmtI }, { k:'prec', h:'Precision', f:v => fmtP(v), raw:rawP }, { k:'dnf', h:'Denied, not flagged', f:fmtI }] : [])],
+      g, `flagged_by_${col.toLowerCase()}.csv`);
+  }
+  // likely reasons
+  const RR = DATA.RR, ri = rows(RR);
+  const rq = groupBy(RR, ri, 'reason_1', ['flagged', 'at_risk', 'fd', 'r1_right', 'top3_right']).sort((a, b) => b.flagged - a.flagged), tot = rq.reduce((s, r) => s + r.flagged, 0);
+  rq.forEach(r => { r.who = WHO[r.label] || ''; r.share = r.flagged / tot; r.right = r.fd ? r.r1_right / r.fd : NaN; });
+  if (!rq.length) { empty($('rr_chart'), 'No lines are flagged with these filters.'); ['rr_note', 'rr_table', 'rr_check'].forEach(i => $(i).innerHTML = ''); }
+  else {
+    chartBlock($('rr_chart'), $('rr_note'), rq.map(r => ({ label:r.label, value:r.flagged, color:C.s1, text:fmtD(r.at_risk),
+      tip:`<b>${esc(r.label)}</b><br>Who fixes it: ${esc(r.who)}<br>Flagged lines ${fmtI(r.flagged)}<br>Charges at risk ${fmtD(r.at_risk)}` + (rv ? `<br>Right (denied lines, 1st guess) ${fmtP(r.right, 0)}` : '') })), { labelW:250 },
+      'Bars: flagged lines by their most likely denial reason. Label: charges at risk. Hover for the team that usually fixes it.');
+    tableBlock($('rr_table'), [{ k:'label', h:'Likely reason' }, { k:'who', h:'Who fixes it' }, { k:'flagged', h:'Flagged lines', f:fmtI },
+      { k:'share', h:'Share of queue', f:v => fmtP(v), raw:rawP }, { k:'at_risk', h:'Charges at risk', f:fmtD, raw:raw$ },
+      ...(rv ? [{ k:'right', h:'Right (denied lines, 1st guess)', f:v => fmtP(v, 0), raw:rawP }] : [])], rq, 'flagged_by_likely_reason.csv');
+    const t = sum(RR, ri, ['fd', 'r1_right', 'top3_right']);
+    $('rr_check').textContent = rv && t.fd ? `Reality check (the ${fmtI(t.fd)} flagged lines that were denied): the first likely reason was right for ${fmtP(t.r1_right / t.fd, 0)}; the real reason was in the top 3 for ${fmtP(t.top3_right / t.fd, 0)}.` : '';
+  }
+  $('r_check').textContent = rv ? `Reality check: of the ${fmtI(k.flagged)} flagged lines, ${fmtI(k.fd)} were denied. ${fmtI(k.missed)} other lines were denied without being flagged (${fmtD(k.missed_ch)}); the 0.60 threshold favours precision over catching every denial.` : '';
+}
+
+// ------------------------------------------------------------ TAB 3: model performance (history)
+function renderT3() {
+  const per = { All:`${M.valid}, ${M.test}`, valid:M.valid, test:M.test }[S.per];
+  $('h_cap').innerHTML = `How good the risk model is: lines from months it was not trained on (${esc(per)}), with their real outcomes. Flag threshold 0.60.` + filtersNote();
+  const cube = DATA.H[S.by], col = GCOL[S.by], keys = ['lines', 'denied', 'flagged', 'fd', 'den_ch'];
+  const idx = rows(cube, { split:S.per }), k = sum(cube, idx, keys);
+  const ids = ['h_h', 'h_chart', 'h_note', 'h_table', 'hm_chart', 'hm_table'];
+  if (!k.lines) { $('h_tiles').innerHTML = '<div class="warn" style="grid-column:1/-1">No lines match the filters.</div>'; ids.forEach(i => $(i).innerHTML = ''); $('hm_wrap').style.display = 'none'; return; }
+  tiles($('h_tiles'), [{ k:'Lines', v:fmtI(k.lines) }, { k:'Denied', v:fmtI(k.denied) }, { k:'Denial rate', v:fmtP(k.denied / k.lines) },
+    { k:'Flagged by the model', v:fmtI(k.flagged) }, { k:'Precision', v:fmtP(k.fd / k.flagged) }, { k:'Recall', v:fmtP(k.fd / k.denied) }]);
+  $('h_h').textContent = `Denials by ${S.by.toLowerCase()}`;
+  const fin = r => { r.rate = r.denied / r.lines; r.prec = r.flagged ? r.fd / r.flagged : NaN; r.rec = r.denied ? r.fd / r.denied : NaN; return r; };
+  let g = groupBy(cube, idx, col, keys).filter(r => r.lines >= S.min).map(fin);
+  const histCols = lab => [{ k:'label', h:lab }, { k:'lines', h:'Lines', f:fmtI }, { k:'denied', h:'Denied', f:fmtI }, { k:'rate', h:'Denial rate', f:v => fmtP(v), raw:rawP },
+    { k:'flagged', h:'Flagged', f:fmtI }, { k:'prec', h:'Precision', f:v => fmtP(v), raw:rawP }, { k:'rec', h:'Recall', f:v => fmtP(v), raw:rawP }, { k:'den_ch', h:'Denied charges', f:fmtD, raw:raw$ }];
+  if (!g.length) { empty($('h_chart'), `No ${S.by.toLowerCase()} has at least ${S.min} lines. Lower the minimum in the sidebar.`); ['h_note', 'h_table'].forEach(i => $(i).innerHTML = ''); }
+  else {
+    const byRate = S.sort === 'rate';
+    g.sort((a, b) => byRate ? b.rate - a.rate : b.denied - a.denied);
+    const top = g.slice(0, S.top);
+    chartBlock($('h_chart'), $('h_note'), top.map(r => ({ label:r.label, value:byRate ? r.rate : r.denied, color:C.s1, text:byRate ? fmtI(r.denied) : fmtP(r.rate, 0),
+      tip:`<b>${esc(r.label)}</b><br>Lines ${fmtI(r.lines)}<br>Denied ${fmtI(r.denied)}<br>Denial rate ${fmtP(r.rate)}<br>Flagged ${fmtI(r.flagged)}<br>Precision ${fmtP(r.prec)}<br>Recall ${fmtP(r.rec)}<br>Denied charges ${fmtD(r.den_ch)}` })), { labelW:250 },
+      `Bars: ${byRate ? 'denial rate' : 'denied lines'}. Label: ${byRate ? 'denied lines' : 'denial rate'}. Hover a bar for flags, precision, recall and denied charges. Showing ${top.length} of ${g.length} groups.`);
+    tableBlock($('h_table'), histCols(S.by), g, `denials_by_${col.toLowerCase()}.csv`);
+  }
+  // by month (always from the month cube, same filters and period)
+  const mc = DATA.H['Posting month'], mi = rows(mc, { split:S.per });
+  const mo = groupBy(mc, mi, 'month', keys).sort((a, b) => a.label.localeCompare(b.label)).map(fin);
+  $('hm_wrap').style.display = showChart() ? '' : 'none';
+  if (showChart()) lineChart($('hm_chart'), mo.map(r => r.label), [{ name:'Actually denied', color:C.s1, ys:mo.map(r => r.denied) }, { name:'Flagged by the model', color:C.s2, ys:mo.map(r => r.flagged) }],
+    { height:320, yfmt:fmtI, title:'Denials by month', tip:i => `<b>${esc(mo[i].label)}</b><br>Actually denied ${fmtI(mo[i].denied)}<br>Flagged by the model ${fmtI(mo[i].flagged)}` });
+  tableBlock($('hm_table'), histCols('Posting month'), mo, 'denials_by_month.csv');
+}
+
+// ------------------------------------------------------------ controls
+const GCOL = { 'Facility':'FACILITY_NAME', 'Rendering provider':'RENDERING_PROVIDER', 'Payer (subgrouping)':'PRI_PAYER_SUBGROUPING', 'Place of service':'PLACE_OF_SERVICE',
+  'Specialty group':'SPECIALTY_GROUP', 'Provider group':'PROVIDER_GROUP', 'Procedure code type':'code_type', 'Procedure code':'CPT_BASE_CODE_ONLY', 'Posting month':'month' };
+$('g_by').innerHTML = M.groupings.map(g => `<option>${esc(g)}</option>`).join('');
+function fillSelect(sel, values) { sel.innerHTML = '<option value="All">All</option>' + values.map(v => `<option>${esc(v)}</option>`).join(''); }
+const allCubes = [DATA.Q.Facility, DATA.H.Facility];
+function uni(dim) {                                  // names offered for a filter: only those in the chosen line of business
+  const out = new Set();
+  allCubes.forEach(c => { const d = c.dims[dim], L = c.dims.lob; if (!d) return;
+    for (let r = 0; r < c.n; r++) if (S.lob === 'All' || L.v[L.i[r]] === S.lob) out.add(d.v[d.i[r]]); });
+  return [...out].filter(v => v !== '(blank)').sort((a, b) => a.localeCompare(b));
+}
+function fillFilters() {
+  [['f_fac', 'fac', 'FACILITY_NAME'], ['f_pay', 'pay', 'PRI_PAYER_SUBGROUPING'], ['f_prov', 'prov', 'RENDERING_PROVIDER']].forEach(([id, k, dim]) => {
+    const vals = uni(dim); fillSelect($(id), vals); if (!vals.includes(S[k])) S[k] = 'All'; $(id).value = S[k]; });
+}
+function renderAll() { renderT1(); renderT2(); renderT3(); }
+$('lob').addEventListener('click', e => { const v = e.target.dataset.v; if (!v) return; S.lob = v; [...$('lob').children].forEach(b => b.classList.toggle('on', b.dataset.v === v)); fillFilters(); renderAll(); });
+[['f_fac', 'fac'], ['f_pay', 'pay'], ['f_prov', 'prov'], ['f_per', 'per'], ['g_by', 'by']].forEach(([id, k]) => $(id).addEventListener('change', e => { S[k] = e.target.value; renderAll(); }));
+$('g_top').addEventListener('input', e => { S.top = +e.target.value; $('g_top_v').textContent = S.top; renderAll(); });
+$('g_min').addEventListener('change', e => { S.min = Math.max(0, +e.target.value || 0); e.target.value = S.min; renderAll(); });
+$('g_sort').addEventListener('change', e => { S.sort = e.target.value; renderAll(); });
+$('g_out').addEventListener('change', e => { S.out = e.target.value; renderAll(); });
+$('reveal').addEventListener('change', e => { S.reveal = e.target.checked; renderT2(); });
+$('reset').addEventListener('click', () => {
+  Object.assign(S, { lob:'All', fac:'All', pay:'All', prov:'All', per:'All', by:'Facility', top:15, sort:'denied', min:20, out:'both', reveal:false });
+  [...$('lob').children].forEach(b => b.classList.toggle('on', b.dataset.v === 'All'));
+  $('f_per').value = 'All'; $('g_by').value = 'Facility'; $('g_top').value = 15; $('g_top_v').textContent = 15; $('g_min').value = 20; $('reveal').checked = false;
+  document.querySelector('#g_sort input[value=denied]').checked = true; document.querySelector('#g_out input[value=both]').checked = true;
+  fillFilters(); renderAll(); });
+$('tabs').addEventListener('click', e => { const t = e.target.dataset.t; if (!t) return;
+  [...$('tabs').children].forEach(b => b.classList.toggle('on', b.dataset.t === t)); document.querySelectorAll('.tab').forEach(d => d.classList.toggle('on', d.id === t)); renderAll(); });
+let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(renderAll, 150); });
+$('meta').textContent = `Model ${M.model} · queue scored ${M.queue_scored} · outcomes as of the ${M.extract} extract · built ${M.built} · a shareable copy of the internal dashboard (grouped totals only)`;
+fillFilters(); renderAll();
+</script>
+</body>
+</html>

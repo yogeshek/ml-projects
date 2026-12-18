@@ -1,0 +1,8 @@
+# Streamlit settings for the demo app (read automatically when you run `streamlit run app.py` from this folder)
+[server]
+address = "localhost"      # only this laptop can open the page (the data is patient-level)
+port = 8501
+headless = true            # no first-run email prompt; open http://localhost:8501 yourself
+
+[browser]
+gatherUsageStats = false
