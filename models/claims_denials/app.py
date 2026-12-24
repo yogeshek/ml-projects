@@ -30,7 +30,6 @@ import pandas as pd
 import streamlit as st
 
 from query_assistant import interpret
-from contract_rules import CONTRACT_NAME, PAYER_TO_IPA
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # ONE model (decision 2026-12-11): the newest trained run. Its folder holds the history table, the test drivers and
@@ -57,7 +56,13 @@ HIST_SPLIT.setdefault('valid_end', '2025-10')
 # the work queue: unbilled charges scored by score_new_charges.py (older Dec file as a fallback)
 DEC = next((p for p in [os.path.join(ART, 'scored_charges_unbilled.csv'), os.path.join(ART, 'scored_charges_2026Dec.csv')]
             if os.path.exists(p)), os.path.join(ART, 'scored_charges_unbilled.csv'))
-THRESHOLD, HIGH = 0.60, 0.80
+# DEMO VIEW (2026-12-24): all charges posted since Dec 2026, billed or not. On only while this file exists (this PC only,
+# never sent to Snowflake). To go live: delete or rename scored_charges_demo.csv; the page then shows the unbilled queue.
+DEMO_FILE = os.path.join(ART, 'scored_charges_demo.csv')
+DEMO_VIEW = os.path.exists(DEMO_FILE)
+if DEMO_VIEW:
+    DEC = DEMO_FILE
+THRESHOLD, HIGH = float(HIST_SPLIT.get('threshold', 0.60)), 0.80   # from scoring_config.json, the same value the scorer uses
 OUTPUT_LABELS = {'both': 'Chart + table', 'chart': 'Chart', 'table': 'Table'}   # matches query_assistant.OUTPUTS
 BLUE, ORANGE, GREY, RED = '#2a78d6', '#eb6834', '#6b7280', '#c0392b'
 
@@ -148,9 +153,10 @@ def friendly_reasons(text):
 
 
 @st.cache_data
-def load(path, modified, drivers_path, drivers_modified, stage2_path, stage2_modified):   # mtimes refresh the cache
+def load(path, modified, drivers_path, drivers_modified, stage2_path, stage2_modified, threshold):   # mtimes refresh the cache
     d = pd.read_pickle(path)
     d['CHARGE_ID'] = d['CHARGE_ID'].astype(str)
+    d['flag'] = (d['p'] >= threshold).astype(int)        # the file has the flags of the training run (0.60)
     if drivers_path and os.path.exists(drivers_path):
         dr = pd.read_csv(drivers_path, usecols=['CHARGE_ID', 'top_3_drivers'], dtype={'CHARGE_ID': str})
         dr['reasons'] = dr['top_3_drivers'].map(friendly_reasons)
@@ -190,8 +196,8 @@ def bundling_action(reason, note):
 
 
 @st.cache_data
-def load_scored(path, modified):
-    """New charge lines scored by score_new_charges.py (outcome not known yet); billed lines are dropped."""
+def load_scored(path, modified, keep_billed=False):
+    """New charge lines scored by score_new_charges.py (outcome not known yet); billed lines are dropped unless keep_billed (demo view)."""
     d = pd.read_csv(path, dtype={'CHARGE_ID': str, 'PLACE_OF_SERVICE': str, 'PERSON_NUMBER': str, 'ENCOUNTER_NUMBER': str})
     if str(d['model_version'].iloc[0]).startswith(('v3', 'v4')):   # v3 / v4: the gap is service -> posting (scored before billing)
         d['top_3_drivers'] = d['top_3_drivers'].fillna('').str.replace('days_to_submit =', 'days_to_post =', regex=False)
@@ -211,11 +217,12 @@ def load_scored(path, modified):
             d[c] = d[c].str.replace(r'\.0$', '', regex=True)
     if 'SPECIALTY' in d:                               # charge-line specialty (CLAIMS__CHARGES), filter + column (2026-12-23)
         d['specialty'] = d['SPECIALTY'].fillna('(not set)')
-    if 'contract_note' in d:                           # which contract the note is from (2026-12-23)
-        d['contract'] = d['PRI_PAYER_SUBGROUPING'].map(PAYER_TO_IPA).map(CONTRACT_NAME).where(
-            d['contract_note'].fillna('') != '', '')
+    if 'contract_name' in d:                           # contract of payer + our group, primary care only (2026-12-24)
+        d['contract'] = d['contract_name'].fillna('')
     if 'billed' in d:                                  # the work queue is for lines not billed yet
-        d = d[d['billed'] == 0]
+        d['billing_status'] = d['billed'].map({0: 'Not billed', 1: 'Billed'})
+        if not keep_billed:
+            d = d[d['billed'] == 0]
     return d
 
 
@@ -224,8 +231,8 @@ if not os.path.exists(DATA):
              f'`DENIAL_TAG={MODEL_TAG} python claims_denials.py`.')
     st.stop()
 mtime = lambda f: os.path.getmtime(f) if os.path.exists(f) else 0
-df = load(DATA, mtime(DATA), DRIVERS, mtime(DRIVERS), STAGE2, mtime(STAGE2))
-dec = load_scored(DEC, mtime(DEC)) if os.path.exists(DEC) else None
+df = load(DATA, mtime(DATA), DRIVERS, mtime(DRIVERS), STAGE2, mtime(STAGE2), THRESHOLD)
+dec = load_scored(DEC, mtime(DEC), DEMO_VIEW) if os.path.exists(DEC) else None
 
 
 def line_of_business(d):
@@ -308,12 +315,17 @@ FILTERS = [(lab, col) for lab, col in FILTERS if col in df.columns]
 if dec is not None and 'specialty' in dec:          # work queue only: the history table has SPECIALTY_GROUP, not SPECIALTY
     FILTERS.append(('Specialty (work queue)', 'specialty'))
 # 'Capitated or FFS' filter removed 2026-12-23: 0 capitated lines flagged and GOLD CAP_FFS is not reliable yet; the Capitated column stays
+if DEMO_VIEW:
+    FILTERS.append(('Billing status (demo)', 'billing_status'))
 values_by_filter = {lab: sorted((set(options(df, col)) if col in df else set()) | (set(options(dec, col)) if dec is not None and col in dec else set()))
                     for lab, col in FILTERS}                     # names from both the history and the work-queue lines
 
 st.title('Claims denial model')
 if DEMO_DIR:
     st.caption(':orange[**Demo data:** made-up lines for the user guide, not real charges.]')
+if DEMO_VIEW:
+    st.warning('**Demo data:** the first tab shows all charges posted since 1 December 2026, billed or not. '
+               'It is not the live work queue. Billed lines show what the model would have flagged before billing.')
 with st.form('ask', clear_on_submit=False):
     q_col, b_col, c_col = st.columns([6, 1, 1.4])
     question = q_col.text_input('Ask a question', placeholder='e.g. risky lines by rendering provider for Pomona',
@@ -397,7 +409,7 @@ NICE = {'lines': 'Lines', 'denied': 'Denied', 'denial_rate': 'Denial rate', 'fla
         'precision': 'Precision', 'recall': 'Recall', 'denied_charges': 'Denied charges'}
 NICE_FMT = {NICE[k]: v for k, v in FMT.items()}
 
-tab_d, tab_q, tab_h = st.tabs(['Work queue (unbilled charges)', 'Work queue (replay of the test months)',
+tab_d, tab_q, tab_h = st.tabs(['Demo: all December charges' if DEMO_VIEW else 'Work queue (unbilled charges)', 'Work queue (replay of the test months)',
                                'Model performance (history)'])
 
 # ================================================================ TAB 0: work queue (unbilled charges, Dec 2026 onwards)
@@ -408,11 +420,13 @@ with tab_d:
     else:
         version = dec['model_version'].iloc[0] if 'model_version' in dec else MODEL_TAG
         scored_on = pd.Timestamp(mtime(DEC), unit='s').strftime('%d %b %Y')
-        st.caption(f'**Charge lines posted from December 2026 that are not billed yet**, scored on {scored_on} by model '
+        st.caption(('**Charge lines posted from December 2026, billed or not (demo)**' if DEMO_VIEW else
+                    '**Charge lines posted from December 2026 that are not billed yet**') + f', scored on {scored_on} by model '
                    f'{version} (learned from charges posted {TRAIN_LABEL_MODEL}). '
-                   'This is a real forecast: no payer answer yet. Once a line is billed it leaves the queue. '
+                   + ('Most lines have no payer answer yet, so this tab does not show accuracy (see the replay tab). '
+                      if DEMO_VIEW else 'This is a real forecast: no payer answer yet. Once a line is billed it leaves the queue. ') +
                    f'Lines with a denial risk of {THRESHOLD:.0%} or more are flagged for review.' + filters_note)
-        if os.path.basename(DEC) != 'scored_charges_unbilled.csv':
+        if not DEMO_VIEW and os.path.basename(DEC) != 'scored_charges_unbilled.csv':
             st.info('Showing the earlier December extract (lines not billed at the time of that extract). For the daily queue run '
                     '`python extract_data.py unbilled` and `python score_new_charges.py --input data/charges_unbilled.csv`.')
         d_in = dec_entity
@@ -427,6 +441,11 @@ with tab_d:
             k[1].metric('Flagged for review', f'{len(d_q):,}')
             k[2].metric('High risk (>= 0.80)', f"{int((d_q['p'] >= HIGH).sum()):,}")
             k[3].metric('Charges at risk (flagged lines)', f"${d_q['CHARGES'].sum():,.0f}")
+
+            if DEMO_VIEW and 'billing_status' in d_in:
+                bs = pd.crosstab(d_in['billing_status'], d_in['p'] >= THRESHOLD)
+                st.caption('**Billing status:** ' + ' · '.join(
+                    f"{s} {int(r.sum()):,} lines ({int(r.get(True, 0)):,} flagged)" for s, r in bs.iterrows()))
 
             # -------- where the risk is
             d_group_label, d_group_col = group_label, group_col
@@ -510,14 +529,15 @@ with tab_d:
                 if len(ba):
                     st.caption('**Flagged bundling lines:** ' + ' · '.join(f'{k} {v:,}' for k, v in ba.items())
                                + '. "Not paid separately" lines cannot be fixed with a modifier. Keep them if they document the '
-                               'service, expect no separate payment (unless the contract pays it, e.g. PVMG '
-                               'trays, rule R-026; Upland does not pay the tray, rule U-011) and do not rework the denial.')
+                               'service, expect no separate payment (unless the contract pays it: '
+                               'see the Contract rule column) and do not rework the denial.')
             if d_q.empty:
                 st.info('No lines are flagged with these filters.')
             else:
                 d_q = d_q.sort_values('p', ascending=False)
                 d_q['what_worked'] = what_worked(d_q)
                 cols = {'CHARGE_ID': 'Charge ID', 'PERSON_NUMBER': 'Person number', 'ENCOUNTER_NUMBER': 'Encounter number',
+                        **({'billing_status': 'Billing status'} if DEMO_VIEW else {}),
                         'SUBMIT_DATE': 'Posted', 'p': 'Denial risk', 'risk_band': 'Risk band',
                         'CHARGES': 'Charge $', 'FACILITY_NAME': 'Facility', 'RENDERING_PROVIDER': 'Rendering provider',
                         'PRI_PAYER_SUBGROUPING': 'Payer', 'capitated': 'Capitated',
@@ -534,10 +554,11 @@ with tab_d:
                     fb = pd.to_datetime(show['Contract file-by'], errors='coerce')
                     show['Contract file-by'] = fb.dt.date
                     show['Days left to file'] = (fb - TODAY).dt.days.astype('Int64')
-                    st.caption(f"**Contract rule:** {int((show['Contract rule'] != '').sum()):,} of these lines have a payer "
-                               'contract on file (PVMG: contracts/pvmg_cmg_pcp_rules.csv; Upland: contracts/upland_cmg_pcp_rules.csv). The rule is a '
+                    st.caption(f"**Contract rule:** {int((show['Contract rule'] != '').sum()):,} of these lines have a "
+                               'contract on file. Contracts are matched by payer, our group (CMG / OFMG) and primary care; '
+                               'specialist lines are blank because we only have primary-care contracts. The rule is a '
                                'lookup for the reviewer, not a model input. **Days left to file** = contract timely filing '
-                               'limit (120 days from the date of service) minus today.')
+                               'limit (counted from the date of service: 90 or 120 days, set by the contract) minus today.')
                 if 'CMS NCCI lookup' in show:
                     show['CMS NCCI lookup'] = show['CMS NCCI lookup'].fillna('')
                     n_ncci = int((show['CMS NCCI lookup'] != '').sum())
@@ -547,7 +568,9 @@ with tab_d:
                 st.caption('**What worked before:** for past denials with the same likely reason, payer and code '
                            '(at least 10 rebills), the fixes billers made when they rebilled, and how '
                            'often the rebill was paid. From the NextGen claim history, 2025-2026 (35k rebills).')
-                st.caption(f"{len(d_q):,} flagged lines, not billed yet: fix them before billing.")
+                n_open = int((d_q['billed'] == 0).sum()) if 'billed' in d_q else len(d_q)
+                st.caption(f"{len(d_q):,} flagged lines, {n_open:,} of them not billed yet: fix those before billing." if DEMO_VIEW
+                           else f"{len(d_q):,} flagged lines, not billed yet: fix them before billing.")
                 st.dataframe(show, use_container_width=True, hide_index=True,
                              column_config={'Denial risk': st.column_config.ProgressColumn(
                                                 'Denial risk', format='%.2f', min_value=0.0, max_value=1.0),
@@ -562,14 +585,21 @@ with tab_d:
 
             # -------- contract checks: every unbilled line of a payer with a contract on file, flagged or not
             if 'contract_file_by' in d_in.columns and d_in['contract_file_by'].notna().any():
-                st.subheader('Contract checks: timely filing and contract rules (all unbilled lines, flagged or not)')
+                st.subheader('Contract checks: timely filing and contract rules (' + ('all selected lines' if DEMO_VIEW else 'all unbilled lines')
+                             + ', flagged or not)')
                 cq = d_in[d_in['contract_file_by'].notna()].copy()
+                cq_all = cq                                    # contract count + rule table: every selected line
+                if 'billed' in cq:                             # deadlines: billed lines no longer have a filing date to meet (demo view)
+                    cq = cq[cq['billed'] == 0]
+                if DEMO_VIEW:
+                    st.caption(f'The contract count and the rule table follow the sidebar filters ({len(cq_all):,} lines). The filing deadline '
+                               f'figures count only the {len(cq):,} of them that are not billed yet: a billed line has no deadline left to meet.')
                 cq['file_by'] = pd.to_datetime(cq['contract_file_by'], errors='coerce')
                 cq['days_left'] = (cq['file_by'] - TODAY).dt.days
                 late, soon = cq[cq['days_left'] < 0], cq[(cq['days_left'] >= 0) & (cq['days_left'] <= SOON_DAYS)]
                 k2 = st.columns(4)
-                k2[0].metric('Lines with a contract on file', f'{len(cq):,}')
-                k2[1].metric('Past the filing limit', f'{len(late):,}', help='Date of service + 120 days is before today: '
+                k2[0].metric('Lines with a contract on file', f'{len(cq_all):,}')
+                k2[1].metric('Past the filing limit', f'{len(late):,}', help='The contract filing limit (90 or 120 days, set by the contract) has passed: '
                              'the IPA will deny for timely filing unless an exception applies (e.g. a primary payer EOB).')
                 k2[2].metric(f'Due within {SOON_DAYS} days', f'{len(soon):,}')
                 k2[3].metric('Charges past or due soon', f"${pd.concat([late, soon])['CHARGES'].sum():,.0f}")
@@ -578,16 +608,16 @@ with tab_d:
                                        'More than 60 days'])
                 bt = (cq.assign(band=bands).groupby('band', observed=False)
                       .agg(lines=('CHARGES', 'size'), charges=('CHARGES', 'sum')).reset_index())
-                rt2 = (cq.assign(rule=cq['contract_note'].fillna('').str.split(' · ').str[0]
-                                 .str.extract(r'\(((?:R|U|V|UV)-\w+)\)$')[0].fillna('-'),   # PVMG R- / V-, Upland U- / UV-
-                                 text=cq['contract_note'].fillna('').str.split(' · ').str[0],
-                                 contract=cq['contract'] if 'contract' in cq else '')
+                rt2 = (cq_all.assign(rule=cq_all['contract_note'].fillna('').str.split(' · ').str[0]
+                                 .str.extract(r'\(([A-Z]+-\w+)\)$')[0].fillna('-'),   # rule ID at the end of the note
+                                 text=cq_all['contract_note'].fillna('').str.split(' · ').str[0],
+                                 contract=cq_all['contract'] if 'contract' in cq_all else '')
                        .groupby(['contract', 'rule', 'text']).agg(lines=('CHARGES', 'size'), flagged=('flag', 'sum'),
                                                       charges=('CHARGES', 'sum'))
                        .reset_index().sort_values('lines', ascending=False))
                 c1, c2 = st.columns([1, 2])
                 with c1:
-                    st.caption('**Days left to file** (contract limit minus today)')
+                    st.caption('**Days left to file** (contract limit minus today' + (', not billed lines only)' if DEMO_VIEW else ')'))
                     st.dataframe(bt.rename(columns={'band': 'Days left', 'lines': 'Lines', 'charges': 'Charges'})
                                  .style.format({'Lines': '{:,.0f}', 'Charges': '${:,.0f}'}),
                                  use_container_width=True, hide_index=True)
@@ -729,10 +759,10 @@ with tab_q:
                 st.download_button('Download this table (CSV)', rt.to_csv(index=False).encode(),
                                    file_name='flagged_by_likely_reason.csv', key='dl_reasons')
             if reveal:
-                den_q = queue[queue['is_denied'] == 1]
+                den_q = queue[(queue['is_denied'] == 1) & queue['reason_1'].notna()]   # reasons exist for lines >= 0.60
                 if len(den_q):
                     first = (den_q['reason_1'] == den_q['actual_reason']).mean()
-                    st.caption(f"Reality check (the {len(den_q):,} flagged lines that were denied): the first likely reason "
+                    st.caption(f"Reality check (the {len(den_q):,} flagged lines that were denied and have a predicted reason): the first likely reason "
                                f"was right for {first:.0%}; the real reason was in the top 3 for {den_q['in_top3'].mean():.0%}.")
 
         # -------- the queue itself
@@ -755,6 +785,9 @@ with tab_q:
                 if HAS_STAGE2:
                     show['Actual reason'] = queue['actual_reason'].fillna('-').values
             n_high = int((queue['p'] >= HIGH).sum())
+            n_blank = int(queue['reason_1'].isna().sum()) if HAS_STAGE2 else 0
+            if n_blank:
+                st.caption(f'{n_blank:,} of these lines have no likely reason or drivers yet: they were only calculated for lines at 60% or more.')
             st.caption(f"{len(queue):,} flagged lines: {n_high:,} high risk (≥ {HIGH:.0%}), "
                        f"{len(queue) - n_high:,} medium ({THRESHOLD:.0%}-{HIGH:.0%}). Showing the top 500; download for all. "
                        "**Likely denial reason**: predicted by the reason model (11 root causes, learned from past denials), top 3 with "
@@ -774,7 +807,7 @@ with tab_q:
                 missed = incoming[(incoming['flag'] == 0) & (incoming['is_denied'] == 1)]
                 st.caption(f"Reality check: of the {len(queue):,} flagged lines, {int(queue['is_denied'].sum()):,} were denied. "
                            f"{len(missed):,} other lines were denied without being flagged "
-                           f"(${missed['CHARGES'].sum():,.0f}); the 0.60 threshold favours precision over catching every denial.")
+                           f"(${missed['CHARGES'].sum():,.0f}); the {THRESHOLD:.2f} threshold trades some missed denials for fewer false flags.")
 
 # ================================================================ TAB 2: model performance (history)
 with tab_h:

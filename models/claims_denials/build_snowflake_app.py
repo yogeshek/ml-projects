@@ -3,18 +3,20 @@ Build the Streamlit in Snowflake version of the dashboard from app.py (2026-12-2
 
 Run from models/claims_denials/:   python build_snowflake_app.py
 Writes artifacts/snowflake_upload/ (git-ignored):
-  app/   3 code files  -> add to the Streamlit app in Snowsight
+  app/   2 code files  -> add to the Streamlit app in Snowsight
   data/  6 data files  -> upload to the internal stage STAGE
 Left out on purpose: the models (the dashboard only shows scored lines) and every contract rule / contract column
 (confidential; the test schema is readable by the whole DATA-TEAM role). Claude is off (no external access set up).
 Run it again after each scoring run, then upload data/scored_charges_unbilled.csv again.
 """
+import json
 import os
 import shutil
 
 import pandas as pd
 
 STAGE = '@CLONE_KYOGESH__GOLD.CLAIMS_DENIALS_TEST.APP_DATA'
+THRESHOLD = 0.60       # Snowflake stays at 0.60 whatever the local scoring_config.json says (user, 2026-12-24)
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, 'artifacts', 'v4_ncci')
 OUT = os.path.join(HERE, 'artifacts', 'snowflake_upload')
@@ -69,15 +71,13 @@ def build_app():
     t = swap(t, "c_col.toggle('Use Claude', value=True, help='Off = simple keyword parser (works offline)')",
              "c_col.toggle('Use Claude', value=False, disabled=True, help='Not set up in Snowflake: questions use the keyword parser')")
     # contract terms out of the text
-    a = t.index(" (unless the contract pays it, e.g. PVMG '")
+    a = t.index(" (unless the contract pays it: '")
     b = t.index(' and do not rework the denial.', a)
     t = t[:a] + t[b:]
     for word in ('R-026', 'U-011', 'pays the tray'):
         assert word not in t, word
     compile(t, 'streamlit_app.py', 'exec')
     open(os.path.join(APP, 'streamlit_app.py'), 'w', encoding='utf-8', newline='\n').write(t)
-    open(os.path.join(APP, 'contract_rules.py'), 'w', encoding='utf-8', newline='\n').write(
-        '"""Empty stand-in: contract rules are left out of the Snowflake test version."""\nPAYER_TO_IPA = {}\nCONTRACT_NAME = {}\n')
     shutil.copy(os.path.join(HERE, 'query_assistant.py'), APP)
 
 
@@ -85,6 +85,10 @@ def build_data():
     pd.read_pickle(os.path.join(SRC, 'results_table.pkl')).to_parquet(os.path.join(DATA, 'results_table.parquet'), index=False)
     for f in FILES[1:5]:
         shutil.copy(os.path.join(SRC, f), DATA)
+    cfg_file = os.path.join(DATA, 'scoring_config.json')
+    cfg = json.load(open(cfg_file))
+    cfg['threshold'] = THRESHOLD
+    json.dump(cfg, open(cfg_file, 'w'), indent=1)
     q = pd.read_csv(os.path.join(SRC, 'scored_charges_unbilled.csv'), dtype=str, keep_default_na=False)
     q = q.drop(columns=[c for c in q.columns if c.startswith('contract')])
     q.to_csv(os.path.join(DATA, 'scored_charges_unbilled.csv'), index=False)

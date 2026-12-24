@@ -52,6 +52,7 @@ OUT_COLS = ['CHARGE_ID', 'CLAIM_ID', 'ENCOUNTER_NUMBER', 'SUBMIT_DATE', 'FACILIT
             'DATE_OF_SERVICE', 'contract_lob', 'contract_note', 'contract_file_by']   # contract lookup (2026-12-18)
 OUT_COLS += ['CAP_FFS']                # capitated (cap) or fee-for-service (ffs), shown in the queue (2026-12-23)
 OUT_COLS += ['PERSON_NUMBER', 'SPECIALTY']   # person and charge-line specialty (CLAIMS__CHARGES), shown in the queue (2026-12-23)
+OUT_COLS += ['contract_name', 'PROVIDER_GROUP', 'PROVIDER_SUBGROUP']   # which contract applies, and why (2026-12-24)
 CONTEXT_DAYS = 120                      # earlier lines kept for the claim / repeat-service counts (as in Step 18)
 MODEL_TAGS = ('v4_ncci', 'v3_posting')  # default model: the first one that is trained (one version, decision 2026-12-11)
 
@@ -102,7 +103,8 @@ def score(raw, m, context=None):
         overlap = raw['CHARGE_ID'].isin(context['CHARGE_ID'])
         info['already in the training data'] = int(overlap.sum())
         raw = raw[~overlap]
-    raw_lines = raw[['CHARGE_ID'] + [c for c in ('PERSON_NUMBER', 'SPECIALTY') if c in raw]]   # reference columns for the queue
+    raw_lines = raw[['CHARGE_ID'] + [c for c in ('PERSON_NUMBER', 'SPECIALTY', 'PROVIDER_GROUP', 'PROVIDER_SUBGROUP')
+                                     if c in raw]]   # reference columns for the queue
     new, removed = dp.prepare(raw, anchor)
     info.update(removed)
     new_clean = dp.clean(new)
@@ -143,16 +145,20 @@ def score(raw, m, context=None):
     # payer / IPA contract rules in words + timely filing date (contracts/*_rules.csv; reviewer info, not a model input).
     # Looked up on the raw lines incl. context, so other codes of the same person and day are seen (tray rule).
     lines = pd.concat(parts, ignore_index=True)
+    # our group and provider subgroup from the raw extract (clean() drops the subgroup); context lines get no contract
+    grp = raw_lines.drop_duplicates('CHARGE_ID').set_index('CHARGE_ID')
+    for c in ['PROVIDER_GROUP', 'PROVIDER_SUBGROUP']:
+        lines[c] = lines['CHARGE_ID'].map(grp[c]).where(lines['split'] == 'score')
     cc = lines[['CHARGE_ID', 'DATE_OF_SERVICE']].join(contract_rules.contract_columns(lines))
     cc = cc[lines['split'] == 'score'].drop_duplicates('CHARGE_ID').set_index('CHARGE_ID')
-    for c in ['DATE_OF_SERVICE', 'contract_lob', 'contract_note', 'contract_file_by']:
+    for c in ['DATE_OF_SERVICE', 'contract_name', 'contract_lob', 'contract_note', 'contract_file_by']:
         sc[c] = sc['CHARGE_ID'].map(cc[c])
     # capitated or fee-for-service, as on the charge line (GOLD CAP_FFS); already a model input, copied for the queue
     sc['CAP_FFS'] = sc['CHARGE_ID'].map(new_clean.drop_duplicates('CHARGE_ID').set_index('CHARGE_ID')['CAP_FFS'])
     # person number and specialty from CLAIMS__CHARGES, for the reviewer (not model inputs)
     # taken from the raw extract: clean() drops SPECIALTY (only SPECIALTY_GROUP is a model input)
     ref = raw_lines.drop_duplicates('CHARGE_ID').set_index('CHARGE_ID')
-    for c in ['PERSON_NUMBER', 'SPECIALTY']:
+    for c in ['PERSON_NUMBER', 'SPECIALTY', 'PROVIDER_GROUP', 'PROVIDER_SUBGROUP']:
         sc[c] = sc['CHARGE_ID'].map(ref[c]) if c in ref else np.nan
     sc['top_3_drivers'] = ''
     flagged = sc[sc['flag'] == 1]
