@@ -325,11 +325,11 @@ def ncci_note(r):
     mods = r.get('ncci_bypass_mods') if isinstance(r.get('ncci_bypass_mods'), str) else ''
     if r['ncci_ptp'] == 3:
         notes.append(f'Bundling (NCCI): {pair} on the same visit already covers this code, and no modifier can '
-                     f'unbundle it. Usually remove this line.')
+                     f'unbundle it. Expect no separate payment; keep it if it documents the service, but do not rework a denial.')
     elif r['ncci_ptp'] == 2:
         hint = 'modifier 25 (separate visit)' if code in E_M else 'a modifier such as 59 / XU (separate procedure)'
         notes.append(f'Bundling (NCCI): billed with {pair} on the same visit and no modifier on this line, so it will '
-                     f'be treated as part of {pair}. Add {hint} only if the notes support it; otherwise remove it.')
+                     f'be treated as part of {pair}. Add {hint} only if the notes support it; otherwise expect no separate payment.')
     elif r['ncci_ptp'] == 1:
         m = (f"modifiers {mods} are" if ',' in mods else f'modifier {mods} is') if mods else 'a modifier is'
         if '25' in mods.split(', ') and code in E_M:
@@ -345,7 +345,7 @@ def ncci_note(r):
         mai, lim = int(r['mue_mai']), r['mue']
         if lim == 0 and (r['units_over_mue'] == 1 or r['day_units_over_mue'] == 1):
             notes.append('Unit limit (MUE): Medicare allows 0 units of this code for practitioners (it is not paid '
-                         'separately). Check whether it should be billed.')
+                         'separately). Expect $0 unless the payer contract pays it; keep it if it documents the service.')
         elif mai == 1 and r['units_over_mue'] == 1:                 # per-line limit: the line's own units
             notes.append(f"Unit limit (MUE): {_u(r['UNITS'])} on this line, over the Medicare limit of {lim:g} per "
                          f'line. Check the units.')

@@ -4,6 +4,7 @@ Run the extract SQL files in Snowflake and stream the results to CSV in data/ (o
     python extract_data.py              # check + training extract + unbilled work-queue extract
     python extract_data.py unbilled     # DAILY work-queue extract: posted Dec 2026 onwards, not billed yet
     python extract_data.py train        # only the training extract (before a retrain)
+    python extract_data.py rebill       # claim versions of denied lines (what was changed when rebilled)
 
 Uses the [default] connection in ~/.snowflake/connections.toml (externalbrowser SSO).
 Rows are written in chunks to a .part file and renamed at the end, so a failed run never leaves a half file.
@@ -20,6 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 JOBS = {
     'train': ('input_data_train.sql', 'data/charges_2025jan_2026Nov.csv'),
     'unbilled': ('input_data_unbilled.sql', 'data/charges_unbilled.csv'),     # the daily work queue (2026-12-11)
+    'rebill': ('input_data_rebill_history.sql', 'data/rebill_history.csv'),   # claim versions of denied lines (2026-12-18)
 }
 CHECK = """
 SELECT CHARGE_YEAR, CHARGE_MONTH, COUNT(*) AS N, SUM(IFF(CHARGES > 0, 1, 0)) AS N_ABOVE_0

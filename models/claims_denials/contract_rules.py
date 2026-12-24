@@ -17,8 +17,16 @@ import pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 RULE_FILES = sorted(glob.glob(os.path.join(HERE, 'contracts', '*_rules.csv')))
 PAYER_TO_IPA = {'POMONA VALLEY MEDICAL GROUP': 'PVMG', 'UPLAND MEDICAL GROUP': 'UMG'}
-# UMG's own Exhibit B is not in the PDF; its agreement mirrors PVMG's, so PVMG code rules are used and marked
-BORROW = {'UMG': 'PVMG'}
+CONTRACT_NAME = {'PVMG': 'PVMG_CMG_PCP', 'UMG': 'UMG_CMG_PCP'}   # shown in the dashboard: which contract a note is from
+# each IPA uses only its own rules file (2026-12-23: UMG now has contracts/upland_cmg_pcp_rules.csv from its own
+# PDF; before, UMG borrowed the PVMG code rules, which wrongly paid the UMG tray / EKG)
+# note when no code rule matches: (rule id, text) by IPA and line of business
+FALLBACK = {('PVMG', 'Commercial'): ('R-010', 'Capitated (not on Exhibit B): encounter only, no separate payment expected'),
+            ('PVMG', 'Senior'): ('R-010', 'Capitated (not on Exhibit B): encounter only, no separate payment expected'),
+            ('PVMG', 'Medi-Cal'): ('R-005', 'Medi-Cal: fee-for-service at 100% of the Medi-Cal schedule'),
+            ('UMG', 'Commercial'): ('U-010', 'Capitated (not on the UMG Exhibit B): encounter only, no separate payment expected'),
+            ('UMG', 'Senior'): ('U-010', 'Capitated (not on the UMG Exhibit B): encounter only, no separate payment expected')}
+NO_MEDI_CAL = {'UMG': 'U-004'}      # IPA with no Medi-Cal members: rule shown first on a Medi-Cal line
 TRAY_BLOCKERS = {'20526', '20550', '20551', '20552', '20553'}
 PRIORITY = {'code_condition': 0, 'authorization': 1, 'eligibility': 2, 'capitation_exclusion': 3,
             'capitation_inclusion': 4, 'fee_rate': 5, 'claim_submission': 6, 'vaccine_rate': 7}
@@ -110,31 +118,30 @@ def contract_columns(d, rules=None, max_notes=3):
         if days and pd.notna(day):
             out.at[i, 'contract_file_by'] = day + pd.Timedelta(days=days)
         others = day_codes.get(key[i], set()) - {code}
-        cand = rules[(rules['ipa'].str.contains(rf'\b{ip}\b', regex=True)
-                      | (rules['ipa'] == BORROW.get(ip, '-'))) & rules['note'].notna()]
+        cand = rules[rules['ipa'].str.contains(rf'\b{ip}\b', regex=True) & rules['note'].notna()]
         cand = cand[[_lob_match(x, ln) for x in cand['lob']]]
         cand = cand[[code in cs or any(code.startswith(p) for p in px) for cs, px in zip(cand['code_set'], cand['prefixes'])]]
         if pd.notna(day):
             cand = cand[cand['effective_from'].isna() | (cand['effective_from'] <= day)]
         notes = []
-        if ip == 'UMG' and ln == 'Medi-Cal':
-            notes.append((0, "UMG has no Medi-Cal members: check the payer / IPA on this line (R-009)"))
-        for _, r in cand[cand['rule_id'] != 'R-009'].sort_values('priority').iterrows():
+        no_mcal = NO_MEDI_CAL.get(ip)
+        if no_mcal and ln == 'Medi-Cal':
+            r0 = rules[rules['rule_id'] == no_mcal]
+            if len(r0):
+                notes.append((0, f"{r0['note'].iloc[0]} ({no_mcal})"))
+        for _, r in cand[cand['rule_id'] != no_mcal].sort_values('priority').iterrows():
             text = r['note']
             if r['rule_id'] in ('R-026', 'R-027'):          # surgical tray: look at the other codes of that day
                 block = sorted(others & TRAY_BLOCKERS)
                 if block:
-                    text = f"Tray not payable: billed with {', '.join(block)} the same day. Remove the tray line"
+                    text = (f"Tray not payable: billed with {', '.join(block)} the same day. Expect $0 for the tray; keep it if it "
+                            "documents the service, but do not rework the denial")
                 elif '54160' in others:
-                    text = 'Tray is included in 54160 ($130) billed the same day. Remove the tray line'
-            if ip in BORROW and r['ipa'] == BORROW[ip]:
-                text += ' [PVMG exhibit]'
+                    text = 'Tray is included in 54160 ($130) billed the same day. Expect $0 for the tray; do not rework the denial'
             notes.append((r['priority'], f"{text} ({r['rule_id']})"))
-        if not notes and ln in ('Commercial', 'Senior'):
-            notes.append((4, 'Capitated (not on Exhibit B): encounter only, no separate payment '
-                             'expected (R-010)'))
-        elif not notes and ln == 'Medi-Cal':
-            notes.append((5, 'Medi-Cal: fee-for-service at 100% of the Medi-Cal schedule (R-005)'))
+        if not notes and (ip, ln) in FALLBACK:
+            rid, txt = FALLBACK[(ip, ln)]
+            notes.append((4, f'{txt} ({rid})'))
         seen, keep = set(), []
         for _, t in sorted(notes, key=lambda x: x[0]):
             if t not in seen:

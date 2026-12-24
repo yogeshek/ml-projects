@@ -30,6 +30,7 @@ import pandas as pd
 import streamlit as st
 
 from query_assistant import interpret
+from contract_rules import CONTRACT_NAME, PAYER_TO_IPA
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # ONE model (decision 2026-12-11): the newest trained run. Its folder holds the history table, the test drivers and
@@ -168,10 +169,30 @@ def load(path, modified, drivers_path, drivers_modified, stage2_path, stage2_mod
     return d
 
 
+def bundling_action(reason, note):
+    """What to do on a line whose likely reason is Bundling, from the CMS NCCI note (user, 2026-12-23): a modifier cannot
+    fix 'never payable' lines (NCCI indicator 0, or a Medicare unit limit of 0 such as A4550). The line may still be
+    needed to document the service (encounter data), so the advice is 'expect $0, do not rework', not 'remove'.
+    The label and the model are unchanged; this is reviewer guidance only."""
+    if reason != 'Bundling / inclusive':
+        return ''
+    n = note if isinstance(note, str) else ''
+    if 'no modifier can unbundle' in n or 'allows 0 units' in n:
+        return ('Not paid separately (Medicare): no modifier will fix it. Keep it if it documents the service; '
+                'expect $0 unless the payer contract pays it, and do not rework the denial')
+    if 'only if the notes support it' in n:
+        return 'Fixable: add the modifier if the notes support a separate service'
+    if 'already on this line' in n:
+        return 'Modifier already on: check the notes support a separate service'
+    if 'Unit limit' in n:
+        return 'Check the units against the Medicare limit'
+    return 'Payer bundling (no Medicare NCCI rule): check the payer policy'
+
+
 @st.cache_data
 def load_scored(path, modified):
     """New charge lines scored by score_new_charges.py (outcome not known yet); billed lines are dropped."""
-    d = pd.read_csv(path, dtype={'CHARGE_ID': str, 'PLACE_OF_SERVICE': str})
+    d = pd.read_csv(path, dtype={'CHARGE_ID': str, 'PLACE_OF_SERVICE': str, 'PERSON_NUMBER': str, 'ENCOUNTER_NUMBER': str})
     if str(d['model_version'].iloc[0]).startswith(('v3', 'v4')):   # v3 / v4: the gap is service -> posting (scored before billing)
         d['top_3_drivers'] = d['top_3_drivers'].fillna('').str.replace('days_to_submit =', 'days_to_post =', regex=False)
     d['reasons'] = d['top_3_drivers'].map(friendly_reasons)
@@ -181,6 +202,18 @@ def load_scored(path, modified):
     d['outcome'] = 'No answer yet'
     d.loc[d['outcome_known'] == 1, 'outcome'] = 'Answered, not denied'
     d.loc[d['is_denied'] == 1, 'outcome'] = 'Denied'
+    if 'ncci_note' in d:                               # bundling split by the CMS NCCI situation (2026-12-23)
+        d['bundling_action'] = [bundling_action(r, n) for r, n in zip(d['reason_1'], d['ncci_note'])]
+    if 'CAP_FFS' in d:                                 # capitated or fee-for-service (2026-12-23)
+        d['capitated'] = d['CAP_FFS'].map({'cap': 'Capitated', 'ffs': 'Fee-for-service'}).fillna('Unknown')
+    for c in ('PERSON_NUMBER', 'ENCOUNTER_NUMBER'):     # whole numbers, shown without '.0' (2026-12-23)
+        if c in d:
+            d[c] = d[c].str.replace(r'\.0$', '', regex=True)
+    if 'SPECIALTY' in d:                               # charge-line specialty (CLAIMS__CHARGES), filter + column (2026-12-23)
+        d['specialty'] = d['SPECIALTY'].fillna('(not set)')
+    if 'contract_note' in d:                           # which contract the note is from (2026-12-23)
+        d['contract'] = d['PRI_PAYER_SUBGROUPING'].map(PAYER_TO_IPA).map(CONTRACT_NAME).where(
+            d['contract_note'].fillna('') != '', '')
     if 'billed' in d:                                  # the work queue is for lines not billed yet
         d = d[d['billed'] == 0]
     return d
@@ -205,6 +238,39 @@ def line_of_business(d):
 
 
 df, dec = line_of_business(df), line_of_business(dec)
+
+# "What worked before" (2026-12-18): fixes made on rebills of past denials and how often they got paid, by likely
+# reason x payer x code (build_rebill_lookup.py, from the RAW.NEXTGEN claim history). Grouped totals only.
+REBILL = os.path.join(ART, 'rebill_what_worked.csv')
+LEVEL_WORDS = {'reason + payer + code': 'same reason, payer and code', 'reason + code': 'same reason and code',
+               'reason + payer': 'same reason and payer', 'reason': 'same reason, all payers'}
+
+
+@st.cache_data
+def load_rebill(path, modified):
+    return pd.read_csv(path, dtype={'code': str}) if os.path.exists(path) else None
+
+
+def what_worked(d, reason_col='reason_1'):
+    """Fixes from past rebills of the same likely reason + payer + code (at least 10 rebills); no fallback."""
+    lk = load_rebill(REBILL, mtime(REBILL))
+    if lk is None or d.empty or reason_col not in d:
+        return pd.Series('', index=d.index)
+    # only the exact group (user, 2026-12-19): fixes from other codes / payers can mislead (e.g. a 99407 DX fix
+    # shown on a 99214 line), so no fallback to reason + code / reason + payer / reason
+    keys = {'reason + payer + code': ['reason', 'payer', 'code']}
+    x = pd.DataFrame({'reason': d[reason_col].astype(str), 'payer': d['PRI_PAYER_SUBGROUPING'].astype(str),
+                      'code': d['CPT_BASE_CODE_ONLY'].astype(str)}, index=d.index)
+    out = pd.Series('', index=d.index)
+    for level, k in keys.items():
+        t = lk[lk['level'] == level].copy()
+        t['txt'] = (t['what_worked'] + ' [' + LEVEL_WORDS[level] + ': ' + t['n_rebills'].map('{:,}'.format)
+                    + ' rebills, ' + t['paid_rate'].map('{:.0%}'.format) + ' paid]')
+        m = x[k].merge(t[k + ['txt']], on=k, how='left')['txt'].values
+        fill = (out == '') & pd.notna(m)
+        out[fill] = m[fill]
+    out[out == ''] = 'No past rebills of this reason, payer and code (fewer than 10)'
+    return out
 HAS_STAGE2 = 'reason_1' in df.columns
 
 
@@ -239,7 +305,10 @@ def options(d, col):
 FILTERS = [('Line of business', 'line_of_business'), ('Facility', 'FACILITY_NAME'), ('Payer (subgrouping)', 'PRI_PAYER_SUBGROUPING'),
            ('Rendering provider', 'RENDERING_PROVIDER')]
 FILTERS = [(lab, col) for lab, col in FILTERS if col in df.columns]
-values_by_filter = {lab: sorted(set(options(df, col)) | (set(options(dec, col)) if dec is not None and col in dec else set()))
+if dec is not None and 'specialty' in dec:          # work queue only: the history table has SPECIALTY_GROUP, not SPECIALTY
+    FILTERS.append(('Specialty (work queue)', 'specialty'))
+# 'Capitated or FFS' filter removed 2026-12-23: 0 capitated lines flagged and GOLD CAP_FFS is not reliable yet; the Capitated column stays
+values_by_filter = {lab: sorted((set(options(df, col)) if col in df else set()) | (set(options(dec, col)) if dec is not None and col in dec else set()))
                     for lab, col in FILTERS}                     # names from both the history and the work-queue lines
 
 st.title('Claims denial model')
@@ -288,7 +357,8 @@ active = []
 for label, col in FILTERS:
     picked = st.sidebar.multiselect(f'{label} (empty = all)', values_by_filter[label], key=f'flt_{label}')
     if picked:
-        entity = entity[entity[col].astype(str).isin(picked)]
+        if col in entity:
+            entity = entity[entity[col].astype(str).isin(picked)]
         if dec_entity is not None and col in dec_entity:
             dec_entity = dec_entity[dec_entity[col].astype(str).isin(picked)]
         active.append(f"{label}: {', '.join(picked[:3])}{' …' if len(picked) > 3 else ''}")
@@ -428,16 +498,35 @@ with tab_d:
 
             # -------- the queue
             st.subheader('Review queue: highest risk first')
+            if 'capitated' in d_in:
+                n_cap = int((d_in['capitated'] == 'Capitated').sum())
+                n_cap_f = int(((d_in['capitated'] == 'Capitated') & (d_in['p'] >= THRESHOLD)).sum())
+                st.caption(f'**Capitated lines:** {n_cap:,} of the {len(d_in):,} scored lines are capitated (CAP_FFS = cap), '
+                           f'{n_cap_f:,} of them flagged. Capitated lines usually score low: a capitation write-off (CO24) '
+                           'is not a denial. The GOLD cap/FFS split is not fully reliable (some cap lines still get paid), so treat the column as a hint.')
+            if 'bundling_action' in d_in:
+                ba = d_in.loc[d_in['p'] >= THRESHOLD, 'bundling_action']
+                ba = ba[ba != ''].str.split(':').str[0].value_counts()
+                if len(ba):
+                    st.caption('**Flagged bundling lines:** ' + ' · '.join(f'{k} {v:,}' for k, v in ba.items())
+                               + '. "Not paid separately" lines cannot be fixed with a modifier. Keep them if they document the '
+                               'service, expect no separate payment (unless the contract pays it, e.g. PVMG '
+                               'trays, rule R-026; Upland does not pay the tray, rule U-011) and do not rework the denial.')
             if d_q.empty:
                 st.info('No lines are flagged with these filters.')
             else:
                 d_q = d_q.sort_values('p', ascending=False)
-                cols = {'CHARGE_ID': 'Charge ID', 'SUBMIT_DATE': 'Posted', 'p': 'Denial risk', 'risk_band': 'Risk band',
+                d_q['what_worked'] = what_worked(d_q)
+                cols = {'CHARGE_ID': 'Charge ID', 'PERSON_NUMBER': 'Person number', 'ENCOUNTER_NUMBER': 'Encounter number',
+                        'SUBMIT_DATE': 'Posted', 'p': 'Denial risk', 'risk_band': 'Risk band',
                         'CHARGES': 'Charge $', 'FACILITY_NAME': 'Facility', 'RENDERING_PROVIDER': 'Rendering provider',
-                        'PRI_PAYER_SUBGROUPING': 'Payer', 'CPT_BASE_CODE_ONLY': 'Code',
+                        'PRI_PAYER_SUBGROUPING': 'Payer', 'capitated': 'Capitated',
+                        'specialty': 'Specialty', 'CPT_BASE_CODE_ONLY': 'Code',
                         'likely_reason': 'Likely denial reason (top 3)', 'who_fixes': 'Who fixes it',
+                        'bundling_action': 'Bundling: what to do',
+                        'what_worked': 'What worked before (past rebills)',
                         'reasons': 'Why it looks risky (model drivers)', 'ncci_note': 'CMS NCCI lookup',
-                        'contract_note': 'Contract rule', 'contract_file_by': 'Contract file-by'}
+                        'contract': 'Contract', 'contract_note': 'Contract rule', 'contract_file_by': 'Contract file-by'}
                 show = d_q[[c for c in cols if c in d_q.columns]].rename(columns=cols)
                 show['Posted'] = pd.to_datetime(show['Posted']).dt.date
                 if 'Contract rule' in show:
@@ -446,7 +535,7 @@ with tab_d:
                     show['Contract file-by'] = fb.dt.date
                     show['Days left to file'] = (fb - TODAY).dt.days.astype('Int64')
                     st.caption(f"**Contract rule:** {int((show['Contract rule'] != '').sum()):,} of these lines have a payer "
-                               'contract on file (PVMG / Upland: contracts/pvmg_upland_cmg_pcp_rules.csv). The rule is a '
+                               'contract on file (PVMG: contracts/pvmg_cmg_pcp_rules.csv; Upland: contracts/upland_cmg_pcp_rules.csv). The rule is a '
                                'lookup for the reviewer, not a model input. **Days left to file** = contract timely filing '
                                'limit (120 days from the date of service) minus today.')
                 if 'CMS NCCI lookup' in show:
@@ -455,12 +544,16 @@ with tab_d:
                     st.caption(f'**CMS NCCI lookup:** {n_ncci:,} of these lines hit a Medicare bundling (PTP) or unit '
                                '(MUE) edit. It is shown for the reviewer; the risk score already uses it, weighted by '
                                'how strictly each payer applied these edits in the training data.')
+                st.caption('**What worked before:** for past denials with the same likely reason, payer and code '
+                           '(at least 10 rebills), the fixes billers made when they rebilled, and how '
+                           'often the rebill was paid. From the NextGen claim history, 2025-2026 (35k rebills).')
                 st.caption(f"{len(d_q):,} flagged lines, not billed yet: fix them before billing.")
                 st.dataframe(show, use_container_width=True, hide_index=True,
                              column_config={'Denial risk': st.column_config.ProgressColumn(
                                                 'Denial risk', format='%.2f', min_value=0.0, max_value=1.0),
                                             'Charge $': st.column_config.NumberColumn(format='$%.0f'),
                                             'Likely denial reason (top 3)': st.column_config.TextColumn(width='large'),
+                                            'What worked before (past rebills)': st.column_config.TextColumn(width='large'),
                                             'Why it looks risky (model drivers)': st.column_config.TextColumn(width='large'),
                                             'CMS NCCI lookup': st.column_config.TextColumn(width='large'),
                                             'Contract rule': st.column_config.TextColumn(width='large')})
@@ -486,9 +579,10 @@ with tab_d:
                 bt = (cq.assign(band=bands).groupby('band', observed=False)
                       .agg(lines=('CHARGES', 'size'), charges=('CHARGES', 'sum')).reset_index())
                 rt2 = (cq.assign(rule=cq['contract_note'].fillna('').str.split(' · ').str[0]
-                                 .str.extract(r'\((R-\d+|V-\w+)\)$')[0].fillna('-'),
-                                 text=cq['contract_note'].fillna('').str.split(' · ').str[0])
-                       .groupby(['rule', 'text']).agg(lines=('CHARGES', 'size'), flagged=('flag', 'sum'),
+                                 .str.extract(r'\(((?:R|U|V|UV)-\w+)\)$')[0].fillna('-'),   # PVMG R- / V-, Upland U- / UV-
+                                 text=cq['contract_note'].fillna('').str.split(' · ').str[0],
+                                 contract=cq['contract'] if 'contract' in cq else '')
+                       .groupby(['contract', 'rule', 'text']).agg(lines=('CHARGES', 'size'), flagged=('flag', 'sum'),
                                                       charges=('CHARGES', 'sum'))
                        .reset_index().sort_values('lines', ascending=False))
                 c1, c2 = st.columns([1, 2])
@@ -499,7 +593,7 @@ with tab_d:
                                  use_container_width=True, hide_index=True)
                 with c2:
                     st.caption('**Main contract rule per line** (first rule shown; a line can have up to 3)')
-                    st.dataframe(rt2.rename(columns={'rule': 'Rule', 'text': 'Contract rule', 'lines': 'Lines',
+                    st.dataframe(rt2.rename(columns={'contract': 'Contract', 'rule': 'Rule', 'text': 'Contract rule', 'lines': 'Lines',
                                                      'flagged': 'Flagged', 'charges': 'Charges'})
                                  .style.format({'Lines': '{:,.0f}', 'Flagged': '{:,.0f}', 'Charges': '${:,.0f}'}),
                                  use_container_width=True, hide_index=True,
@@ -509,10 +603,12 @@ with tab_d:
                 if urgent.empty:
                     st.info(f'No line is past the filing limit or due within {SOON_DAYS} days.')
                 else:
-                    ucols = {'CHARGE_ID': 'Charge ID', 'DATE_OF_SERVICE': 'Date of service', 'file_by': 'Contract file-by',
+                    ucols = {'CHARGE_ID': 'Charge ID', 'PERSON_NUMBER': 'Person number', 'ENCOUNTER_NUMBER': 'Encounter number',
+                             'DATE_OF_SERVICE': 'Date of service', 'file_by': 'Contract file-by',
                              'days_left': 'Days left to file', 'CHARGES': 'Charge $', 'FACILITY_NAME': 'Facility',
                              'PRI_PAYER_SUBGROUPING': 'Payer', 'contract_lob': 'Line of business',
-                             'CPT_BASE_CODE_ONLY': 'Code', 'p': 'Denial risk', 'contract_note': 'Contract rule'}
+                             'capitated': 'Capitated', 'specialty': 'Specialty', 'CPT_BASE_CODE_ONLY': 'Code', 'p': 'Denial risk',
+                             'contract': 'Contract', 'contract_note': 'Contract rule'}
                     ushow = urgent[[c for c in ucols if c in urgent.columns]].rename(columns=ucols)
                     for c in ('Date of service', 'Contract file-by'):
                         ushow[c] = pd.to_datetime(ushow[c]).dt.date
@@ -646,10 +742,12 @@ with tab_q:
         else:
             queue = queue.sort_values('p', ascending=False)
             queue['Risk band'] = (queue['p'] >= HIGH).map({True: 'High', False: 'Medium'})
+            queue['what_worked'] = what_worked(queue)
             cols = {'CHARGE_ID': 'Charge ID', 'SUBMIT_DATE': 'Posted', 'p': 'Denial risk', 'Risk band': 'Risk band',
                     'CHARGES': 'Charge $', 'FACILITY_NAME': 'Facility', 'RENDERING_PROVIDER': 'Rendering provider',
                     'PRI_PAYER_SUBGROUPING': 'Payer', 'CPT_BASE_CODE_ONLY': 'Code', 'likely_reason': 'Likely denial reason (top 3)',
-                    'who_fixes': 'Who fixes it', 'reasons': 'Why it looks risky (model drivers)'}
+                    'who_fixes': 'Who fixes it', 'what_worked': 'What worked before (past rebills)',
+                    'reasons': 'Why it looks risky (model drivers)'}
             show = queue[[c for c in cols if c in queue.columns]].rename(columns=cols)
             show['Posted'] = pd.to_datetime(show['Posted']).dt.date
             if reveal:
@@ -660,12 +758,15 @@ with tab_q:
             st.caption(f"{len(queue):,} flagged lines: {n_high:,} high risk (≥ {HIGH:.0%}), "
                        f"{len(queue) - n_high:,} medium ({THRESHOLD:.0%}-{HIGH:.0%}). Showing the top 500; download for all. "
                        "**Likely denial reason**: predicted by the reason model (11 root causes, learned from past denials), top 3 with "
-                       "probabilities. **Why it looks risky**: the line details that raised the risk score most (SHAP).")
+                       "probabilities. **Why it looks risky**: the line details that raised the risk score most (SHAP). "
+                       "**What worked before**: fixes made on past rebills of the same likely reason, payer and code "
+                       "(at least 10 rebills) and how often they got paid (NextGen claim history; includes these test months).")
             st.dataframe(show.head(500), use_container_width=True, hide_index=True,
                          column_config={'Denial risk': st.column_config.ProgressColumn(
                                             'Denial risk', format='%.2f', min_value=0.0, max_value=1.0),
                                         'Charge $': st.column_config.NumberColumn(format='$%.0f'),
                                         'Likely denial reason (top 3)': st.column_config.TextColumn(width='large'),
+                                        'What worked before (past rebills)': st.column_config.TextColumn(width='large'),
                                         'Why it looks risky (model drivers)': st.column_config.TextColumn(width='large')})
             st.download_button('Download the review queue (CSV)', show.to_csv(index=False).encode(),
                                file_name='review_queue.csv')

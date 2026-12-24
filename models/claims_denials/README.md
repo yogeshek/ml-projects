@@ -16,7 +16,7 @@ All decisions, results and the current status are in [project_steps.md](project_
 | `denial_pipeline.py` | Data preparation and features, shared by training and scoring |
 | `score_new_charges.py` | Daily scoring of new lines with the saved models (about 2 min) |
 | `app.py` | Dashboard: `streamlit run app.py`, then open http://localhost:8501 |
-| [`presentation/dashboard_user_guide.pptx`](presentation/dashboard_user_guide.pptx) | Dashboard user guide for new users: 30 slides with annotated screenshots (made-up demo data). Rebuild: `presentation/user_guide/` |
+| [`presentation/ppt/dashboard_user_guide.pptx`](presentation/ppt/dashboard_user_guide.pptx) | Dashboard user guide for new users: 30 slides with annotated screenshots (made-up demo data). Rebuild: `presentation/user_guide/` |
 | [`DASHBOARD_USER_MANUAL.md`](DASHBOARD_USER_MANUAL.md) | User manual for the dashboard: every tab, control, chart and column, for new users |
 
 ## Quick start
