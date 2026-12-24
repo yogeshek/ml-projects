@@ -20,6 +20,7 @@ Version 8 (2026-12-11): ONE model for everything (user decision): the newest tra
   - Replay + history tabs: the SAME model's validation / test months (artifacts/<tag>/results_table.pkl, written by
     claims_denials.py). Until that run has been trained, they fall back to the first run's files (artifacts/).
 """
+import getpass
 import json
 import os
 import re
@@ -62,6 +63,12 @@ DEMO_FILE = os.path.join(ART, 'scored_charges_demo.csv')
 DEMO_VIEW = os.path.exists(DEMO_FILE)
 if DEMO_VIEW:
     DEC = DEMO_FILE
+# 'Mark as worked' clicks: a local SQLite file, separate for the demo so demo clicks never mix with real work.
+# Switched off in the Snowflake build (its files are temporary, clicks would be lost) until a table is set up.
+WORKED_ON = True
+WORKED_DB = os.path.join(ART, 'worked_status_demo.db' if DEMO_VIEW else 'worked_status.db')
+if WORKED_ON:
+    import worked_store
 THRESHOLD, HIGH = float(HIST_SPLIT.get('threshold', 0.60)), 0.80   # from scoring_config.json, the same value the scorer uses
 OUTPUT_LABELS = {'both': 'Chart + table', 'chart': 'Chart', 'table': 'Table'}   # matches query_assistant.OUTPUTS
 BLUE, ORANGE, GREY, RED = '#2a78d6', '#eb6834', '#6b7280', '#c0392b'
@@ -233,6 +240,10 @@ if not os.path.exists(DATA):
 mtime = lambda f: os.path.getmtime(f) if os.path.exists(f) else 0
 df = load(DATA, mtime(DATA), DRIVERS, mtime(DRIVERS), STAGE2, mtime(STAGE2), THRESHOLD)
 dec = load_scored(DEC, mtime(DEC), DEMO_VIEW) if os.path.exists(DEC) else None
+if WORKED_ON and dec is not None:
+    worked_log = worked_store.read(WORKED_DB)
+    _last = worked_log.drop_duplicates('charge_id', keep='last').set_index('charge_id')['status']
+    dec = dec.assign(worked=dec['CHARGE_ID'].map(_last).fillna(worked_store.NOT_WORKED))
 
 
 def line_of_business(d):
@@ -281,6 +292,104 @@ def what_worked(d, reason_col='reason_1'):
 HAS_STAGE2 = 'reason_1' in df.columns
 
 
+# first thing to check for each likely reason, shown on the claim story card (general guidance, RCM to confirm; 2026-12-24)
+NEXT_STEP = {
+    'COB / wrong payer': 'Confirm which insurance is primary and bill that one first.',
+    'Eligibility / coverage': 'Check that the coverage was active on the date of service.',
+    'Authorization / referral': 'Check that an authorization or referral is on file and its number is on the claim.',
+    'Coding': 'Check the code, the modifiers and the diagnosis against the visit note.',
+    'Missing information': 'Complete the missing claim details or attach the document the payer asks for.',
+    'Duplicate': 'Check whether the same service was already billed.',
+    'Timely filing': 'Bill this line first and check the payer filing limit.',
+    'Non-covered / benefit limit': 'Check whether the plan covers this service and whether a limit was reached.',
+    'Provider / credentialing': 'Check that the rendering provider is credentialed with this payer.',
+    'Other': 'Review the line before billing.',
+}
+
+
+def md(text):
+    """Plain text for st.markdown: '$' would start a formula, '*', '_' and '[' formatting."""
+    return re.sub(r'([\\$*_\[\]~`])', r'\\\1', str(text))
+
+
+def claim_story(r):
+    """One flagged line as a readable card: why -> likely reason -> what to do -> rules. No person or encounter number."""
+    has = lambda c: c in r.index and isinstance(r[c], str) and r[c].strip() != ''
+    with st.container(border=True):
+        st.markdown(f"#### Claim story: code {md(r['CPT_BASE_CODE_ONLY'])} billed to {md(r['PRI_PAYER_SUBGROUPING'])}")
+        st.caption(' · '.join(md(x) for x in [str(r['FACILITY_NAME']), str(r['RENDERING_PROVIDER']),
+                                              'posted ' + pd.Timestamp(r['SUBMIT_DATE']).strftime('%d %b %Y')]))
+        k = st.columns(4)
+        k[0].metric('Denial risk', f"{r['p']:.0%}", help='The chance that this line is denied, as estimated by the model')
+        k[1].metric('Charge', f"${r['CHARGES']:,.2f}")
+        k[2].metric('Billing status', r['billing_status'] if has('billing_status') else 'Not billed')
+        file_by = pd.to_datetime(r['contract_file_by'], errors='coerce') if 'contract_file_by' in r.index else pd.NaT
+        if pd.notna(file_by) and r.get('billed', 0) == 0:
+            k[3].metric('Days left to file', f'{(file_by - TODAY).days:,}', help=f'Contract filing limit: {file_by:%d %b %Y}')
+        else:
+            k[3].metric('Risk band', r['risk_band'])
+        c1, c2, c3 = st.columns([1, 1, 1.4])
+        with c1:
+            st.markdown('**1. Why it was flagged**')
+            why = [w for w in str(r['reasons']).split('; ') if w.strip()]
+            st.markdown('\n'.join(f'- {md(w)}' for w in why) if why else 'No single input stands out.')
+            st.caption('The inputs that raised the risk most, strongest first.')
+        with c2:
+            st.markdown('**2. Likely denial reason**')
+            for i in (1, 2, 3):
+                if has(f'reason_{i}') and pd.notna(r[f'reason_{i}_p']):
+                    st.progress(float(min(1, max(0, r[f'reason_{i}_p']))), text=f"{md(r[f'reason_{i}'])} {r[f'reason_{i}_p']:.0%}")
+            st.caption('If the line is denied, how likely each reason is.')
+        with c3:
+            st.markdown('**3. What to do**')
+            st.markdown(f"**Who:** {md(WHO_FIXES.get(r['reason_1'], 'Billing'))}")
+            step = r['bundling_action'] if has('bundling_action') else NEXT_STEP.get(r['reason_1'], NEXT_STEP['Other'])
+            st.markdown(f'**First check:** {md(step)}')
+            if has('what_worked'):
+                st.markdown(f"**What worked before:** {md(r['what_worked'])}")
+        rules = [(lab, r[c]) for lab, c in [('Medicare rule (NCCI)', 'ncci_note'), ('Contract rule', 'contract_note')] if has(c)]
+        if rules:
+            st.markdown('**4. Rules that apply**')
+            for lab, txt in rules:
+                st.markdown(f'- **{lab}:** {md(txt)}')
+        if WORKED_ON:
+            st.divider()
+            worked_form(r)
+
+
+def current_user():
+    """Who is using the page: the Windows login on this PC. In Snowflake this becomes the Snowflake login (st.user)."""
+    return getpass.getuser()
+
+
+def worked_form(r):
+    """'Mark as worked' on the claim story card: each click adds a row to WORKED_DB."""
+    cid = r['CHARGE_ID']
+    st.markdown('**Mark this line**')
+    with st.form(f'worked_{cid}', border=False):
+        c = st.columns([1.2, 2, 3])
+        status = c[0].selectbox('Status', worked_store.STATUSES)
+        action = c[1].selectbox('What was done', worked_store.ACTIONS, index=None, placeholder='Pick one')
+        note = c[2].text_input('Note (optional)', max_chars=200, placeholder='No patient details')
+        who = current_user()
+        if st.form_submit_button('Save', type='primary'):
+            if status == 'Worked' and not action:
+                st.error('Pick what was done.')
+            else:
+                worked_store.save(WORKED_DB, {
+                    'charge_id': cid, 'status': status, 'action_taken': action, 'note': note.strip() or None,
+                    'worked_by': who, 'denial_risk': round(float(r['p']), 4), 'likely_reason': r['reason_1'],
+                    'model_version': r.get('model_version')})
+                st.session_state['story_charge'] = cid          # stay on this line after the page reloads
+                st.session_state['worked_msg'] = f'Saved: {status}.'
+                st.rerun()
+    st.caption(f'Saved under your login: {md(who)}')
+    past = worked_log[worked_log['charge_id'] == cid].iloc[::-1].head(5)
+    for _, h in past.iterrows():
+        st.caption(md(' · '.join(str(x) for x in [h['worked_at'][:16], h['worked_by'], h['status'], h['action_taken'], h['note']]
+                                 if pd.notna(x) and x)))
+
+
 def month_range(part_):
     m = pd.PeriodIndex(df.loc[df['split'] == part_, 'month'].unique(), freq='M').sort_values()
     return f"{m[0].strftime('%b %Y')} - {m[-1].strftime('%b %Y')}" if len(m) else ''
@@ -319,6 +428,9 @@ if DEMO_VIEW:
     FILTERS.append(('Billing status (demo)', 'billing_status'))
 values_by_filter = {lab: sorted((set(options(df, col)) if col in df else set()) | (set(options(dec, col)) if dec is not None and col in dec else set()))
                     for lab, col in FILTERS}                     # names from both the history and the work-queue lines
+if WORKED_ON and dec is not None:
+    FILTERS.append(('Worked status', 'worked'))
+    values_by_filter['Worked status'] = worked_store.STATUSES     # all of them, so a picked status stays valid after a save
 
 st.title('Claims denial model')
 if DEMO_DIR:
@@ -333,7 +445,10 @@ with st.form('ask', clear_on_submit=False):
     use_claude = c_col.toggle('Use Claude', value=True, help='Off = simple keyword parser (works offline)')
     asked = b_col.form_submit_button('Ask', use_container_width=True)
 if asked and question.strip():
-    spec, source, note = interpret(question, list(groupings), values_by_filter, use_claude=use_claude)
+    spec, source, note = interpret(question, list(groupings),
+                                   {k_: v_ for k_, v_ in values_by_filter.items()      # sidebar only: 'worked' / 'billed' are
+                                    if k_ not in ('Worked status', 'Billing status (demo)')},   # common words in a question
+                                   use_claude=use_claude)
     st.session_state['period'] = spec['period'] or ['valid', 'test']
     for lab, _ in FILTERS:
         st.session_state[f'flt_{lab}'] = spec['resolved_filters'].get(lab, [])
@@ -538,6 +653,7 @@ with tab_d:
                 d_q['what_worked'] = what_worked(d_q)
                 cols = {'CHARGE_ID': 'Charge ID', 'PERSON_NUMBER': 'Person number', 'ENCOUNTER_NUMBER': 'Encounter number',
                         **({'billing_status': 'Billing status'} if DEMO_VIEW else {}),
+                        **({'worked': 'Worked status'} if WORKED_ON else {}),
                         'SUBMIT_DATE': 'Posted', 'p': 'Denial risk', 'risk_band': 'Risk band',
                         'CHARGES': 'Charge $', 'FACILITY_NAME': 'Facility', 'RENDERING_PROVIDER': 'Rendering provider',
                         'PRI_PAYER_SUBGROUPING': 'Payer', 'capitated': 'Capitated',
@@ -571,17 +687,41 @@ with tab_d:
                 n_open = int((d_q['billed'] == 0).sum()) if 'billed' in d_q else len(d_q)
                 st.caption(f"{len(d_q):,} flagged lines, {n_open:,} of them not billed yet: fix those before billing." if DEMO_VIEW
                            else f"{len(d_q):,} flagged lines, not billed yet: fix them before billing.")
-                st.dataframe(show, use_container_width=True, hide_index=True,
+                if WORKED_ON:
+                    n_w = d_q['worked'].value_counts()
+                    st.caption('**Worked status of the flagged lines:** ' + ' · '.join(f'{s} {int(n_w.get(s, 0)):,}' for s in worked_store.STATUSES))
+                st.markdown(':orange[**Tick the box at the left of a row to see its claim story below the table.**]')
+                # the key changes with the lines shown, so a tick never points at another line after a filter change
+                picked_row = st.dataframe(show, use_container_width=True, hide_index=True, on_select='rerun', selection_mode='single-row',
+                             key=f"queue_{pd.util.hash_pandas_object(d_q['CHARGE_ID'], index=False).sum()}",
                              column_config={'Denial risk': st.column_config.ProgressColumn(
                                                 'Denial risk', format='%.2f', min_value=0.0, max_value=1.0),
-                                            'Charge $': st.column_config.NumberColumn(format='$%.0f'),
+                                            'Charge $': st.column_config.NumberColumn(format='$%.2f'),
                                             'Likely denial reason (top 3)': st.column_config.TextColumn(width='large'),
                                             'What worked before (past rebills)': st.column_config.TextColumn(width='large'),
                                             'Why it looks risky (model drivers)': st.column_config.TextColumn(width='large'),
                                             'CMS NCCI lookup': st.column_config.TextColumn(width='large'),
                                             'Contract rule': st.column_config.TextColumn(width='large')})
+                rows_ = picked_row.selection.rows
+                pos = 0
+                kept = np.flatnonzero(d_q['CHARGE_ID'] == st.session_state.get('story_charge'))   # the line just saved
+                if rows_ and rows_[0] < len(d_q):
+                    pos = rows_[0]
+                    if st.session_state.get('story_charge') != d_q['CHARGE_ID'].iloc[pos]:
+                        st.session_state.pop('story_charge', None)
+                elif len(kept):
+                    pos = int(kept[0])
+                    st.caption('Showing the line you just saved. Tick another row to go on.')
+                else:
+                    st.caption('No row ticked: showing the line with the highest risk.')
+                if 'worked_msg' in st.session_state:
+                    st.success(st.session_state.pop('worked_msg'))
+                claim_story(d_q.iloc[pos])
                 st.download_button('Download the review queue (CSV)', show.to_csv(index=False).encode(),
                                    file_name='dec2026_review_queue.csv', key='dl_dec_queue')
+                if WORKED_ON and len(worked_log):
+                    st.download_button('Download the worked log (CSV)', worked_log.to_csv(index=False).encode(),
+                                       file_name='worked_log.csv', key='dl_worked_log')
 
             # -------- contract checks: every unbilled line of a payer with a contract on file, flagged or not
             if 'contract_file_by' in d_in.columns and d_in['contract_file_by'].notna().any():
@@ -590,7 +730,7 @@ with tab_d:
                 cq = d_in[d_in['contract_file_by'].notna()].copy()
                 cq_all = cq                                    # contract count + rule table: every selected line
                 if 'billed' in cq:                             # deadlines: billed lines no longer have a filing date to meet (demo view)
-                    cq = cq[cq['billed'] == 0]
+                    cq = cq[cq['billed'] == 0].copy()
                 if DEMO_VIEW:
                     st.caption(f'The contract count and the rule table follow the sidebar filters ({len(cq_all):,} lines). The filing deadline '
                                f'figures count only the {len(cq):,} of them that are not billed yet: a billed line has no deadline left to meet.')
@@ -645,7 +785,7 @@ with tab_d:
                     st.dataframe(ushow, use_container_width=True, hide_index=True,
                                  column_config={'Denial risk': st.column_config.ProgressColumn(
                                                     'Denial risk', format='%.2f', min_value=0.0, max_value=1.0),
-                                                'Charge $': st.column_config.NumberColumn(format='$%.0f'),
+                                                'Charge $': st.column_config.NumberColumn(format='$%.2f'),
                                                 'Contract rule': st.column_config.TextColumn(width='large')})
                     st.download_button('Download the file-first list (CSV)', ushow.to_csv(index=False).encode(),
                                        file_name='contract_file_first.csv', key='dl_contract_urgent')
@@ -797,7 +937,7 @@ with tab_q:
             st.dataframe(show.head(500), use_container_width=True, hide_index=True,
                          column_config={'Denial risk': st.column_config.ProgressColumn(
                                             'Denial risk', format='%.2f', min_value=0.0, max_value=1.0),
-                                        'Charge $': st.column_config.NumberColumn(format='$%.0f'),
+                                        'Charge $': st.column_config.NumberColumn(format='$%.2f'),
                                         'Likely denial reason (top 3)': st.column_config.TextColumn(width='large'),
                                         'What worked before (past rebills)': st.column_config.TextColumn(width='large'),
                                         'Why it looks risky (model drivers)': st.column_config.TextColumn(width='large')})
@@ -811,6 +951,15 @@ with tab_q:
 
 # ================================================================ TAB 2: model performance (history)
 with tab_h:
+    # plain words for leaders: always the test months, whatever the period filter says (2026-12-24)
+    tw = entity[entity['split'] == 'test']
+    hit = tw[(tw['flag'] == 1) & (tw['is_denied'] == 1)]
+    if len(hit):
+        n_f, n_d = int(tw['flag'].sum()), int(tw['is_denied'].sum())
+        st.info(f'**In plain words** ({TEST_LABEL}, months the model had not seen)  \n'
+                f'The model would have flagged **{n_f:,} charge lines** before billing. **{len(hit) / n_f:.0%} of them were really denied**: '
+                f'**\\${hit["CHARGES"].sum():,.0f}** in denied charges that we could have worked on earlier.  \n'
+                f'That is {len(hit) / n_d:.0%} of all denied lines. The model flags only the riskiest lines, so the team is not flooded.')
     view = entity[entity['split'].isin(part)]
     st.caption(f'How good the risk model is: lines from months it was not trained on ({PERIOD_LABELS["valid"]}, '
                f'{PERIOD_LABELS["test"]}), with their real outcomes. Flag threshold {THRESHOLD:.2f}.' + filters_note)

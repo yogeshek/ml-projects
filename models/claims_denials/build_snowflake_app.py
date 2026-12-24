@@ -70,6 +70,8 @@ def build_app():
     t = swap(t, "pd.Timestamp(mtime(DEC), unit='s')", "pd.Timestamp(dec['scored_at'].iloc[0])")
     t = swap(t, "c_col.toggle('Use Claude', value=True, help='Off = simple keyword parser (works offline)')",
              "c_col.toggle('Use Claude', value=False, disabled=True, help='Not set up in Snowflake: questions use the keyword parser')")
+    # 'Mark as worked' needs a table in Snowflake (the files there are temporary): off until it is set up
+    t = swap(t, 'WORKED_ON = True\n', 'WORKED_ON = False\n')
     # contract terms out of the text
     a = t.index(" (unless the contract pays it: '")
     b = t.index(' and do not rework the denial.', a)
