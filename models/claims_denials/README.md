@@ -5,7 +5,7 @@ Scores each new charge line **when it is posted, before billing**:
 - **Stage 1:** the probability that the line will be denied (flagged at 0.60).
 - **Stage 2:** the 3 most likely denial reasons (11 classes).
 
-All decisions, results and the current status are in [project_steps.md](project_steps.md). Read its "Now" row first.
+All decisions, results and the current status are in [docs/project_steps.md](docs/project_steps.md). Read its "Now" row first.
 
 ## Files
 
@@ -16,8 +16,8 @@ All decisions, results and the current status are in [project_steps.md](project_
 | `denial_pipeline.py` | Data preparation and features, shared by training and scoring |
 | `score_new_charges.py` | Daily scoring of new lines with the saved models (about 2 min) |
 | `app.py` | Dashboard: `streamlit run app.py`, then open http://localhost:8501 |
-| [`presentation/ppt/dashboard_user_guide.pptx`](presentation/ppt/dashboard_user_guide.pptx) | Dashboard user guide for new users: 30 slides with annotated screenshots (made-up demo data). Rebuild: `presentation/user_guide/` |
-| [`DASHBOARD_USER_MANUAL.md`](DASHBOARD_USER_MANUAL.md) | User manual for the dashboard: every tab, control, chart and column, for new users |
+| [`presentation/ppt/2 Dashboard User Guide.pptx`](<presentation/ppt/2 Dashboard User Guide.pptx>) | Dashboard user guide for new users: 30 slides with annotated screenshots (made-up demo data). Rebuild: `presentation/user_guide/` |
+| [`docs/DASHBOARD_USER_MANUAL.md`](docs/DASHBOARD_USER_MANUAL.md) | User manual for the dashboard: every tab, control, chart and column, for new users |
 
 ## Quick start
 

@@ -74,7 +74,7 @@ GROUPINGS = {
     'Posting month': 'month',              # v3 / v4 score at posting: SUBMIT_DATE = posting date
 }
 
-# Stage 2 root-cause class -> team that usually fixes it (project_steps.md, Step 16c)
+# Stage 2 root-cause class -> team that usually fixes it (docs/project_steps.md, Step 16c)
 WHO_FIXES = {
     'COB / wrong payer': 'Billing / COB', 'Eligibility / coverage': 'Front desk / registration',
     'Authorization / referral': 'Prior-auth team', 'Bundling / inclusive': 'Coders', 'Coding': 'Coders',

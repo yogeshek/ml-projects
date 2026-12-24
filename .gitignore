@@ -44,3 +44,12 @@ models/claims_denials/scratch/
 # Large local files kept out of git (2026-12-18: push of ~9 GB failed)
 models/classification/denial_prediction/saved_model/
 models/MLP/figures/m5_xgb_tuned.json
+models/claims_denials/presentation/ppt/*What Worked Before*.pptx
+models/claims_denials/presentation/ppt/*Contract Rules*.pptx
+
+# Claims denial project: presentations and working notes stay local (2026-12-24, user: not in the repo)
+# the notes quote contract terms and results; only README.md is kept in git
+models/claims_denials/presentation/
+models/claims_denials/docs/
+models/claims_denials/*.md
+!models/claims_denials/README.md

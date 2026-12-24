@@ -31,7 +31,7 @@
 #        in figures/<tag>/. Saved models are LOADED on the next run instead of retrained (Steps 13 and 16).
 # TIME:  v2 / v3 about 3-4 hours when nothing is saved yet (Stage 1 ~2 h, Stage 2 ~1 h, the rest ~45 min).
 # RELATED FILES: denial_pipeline.py (same data prep, used for scoring) . score_new_charges.py (daily scoring, ~2 min)
-#   . extract_data.py + input_data_*.sql (Snowflake extracts) . app.py (dashboard) . project_steps.md (every decision)
+#   . extract_data.py + input_data_*.sql (Snowflake extracts) . app.py (dashboard) . docs/project_steps.md (every decision)
 # RULE: columns starting LBL_ are outcomes (denial, payment). They build the target and the checks, NEVER model inputs.
 # =====================================================================================================================
 import os
@@ -339,7 +339,7 @@ print(check.to_string())
 # ===================== STEP 4: univariate EDA (on sample_df, training part only) =====================
 #   What:  one feature group at a time (money, service codes, diagnosis, payer, providers, facility / patient / dates):
 #          missing values, distinct values, outliers, denial rate by value. Charts: figures/<tag>/step4b_*.png.
-#   Why:   understand the columns before deciding how to clean them (decisions in project_steps.md, Step 4).
+#   Why:   understand the columns before deciding how to clean them (decisions in docs/project_steps.md, Step 4).
 #   Out:   charts and printed summaries only. NOTHING here changes df.
 # 4a. summary of every candidate feature column
 NOT_FEATURES = ['CHARGE_ID', 'CLAIM_ID', 'ENCOUNTER_NUMBER', 'PERSON_NUMBER',
@@ -676,7 +676,7 @@ print("  saved figures/step4b_patient_dates_facility.png")
 
 # ===================== STEP 5: bivariate EDA (each feature vs is_denied, on sample_df) =====================
 #   What:  each feature vs is_denied: denial rate per value, Cramer's V for text columns, rates for flags / numbers.
-#   Why:   find which columns carry signal and which are noise (project_steps.md, Step 5).
+#   Why:   find which columns carry signal and which are noise (docs/project_steps.md, Step 5).
 #   Out:   printed tables only, on a copy with temporary columns. NOTHING here changes df.
 from scipy.stats import chi2_contingency
 
